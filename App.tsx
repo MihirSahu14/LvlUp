@@ -1,16 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { Cinzel_700Bold, Cinzel_900Black, useFonts } from '@expo-google-fonts/cinzel';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Food } from './src/Food';
 import { Manage } from './src/Manage';
 import { Status } from './src/Status';
 import { Today } from './src/Today';
 import { LevelUp, useGame } from './src/store';
-import { C, Label, st } from './src/ui';
+import { C, F, RankBadge, st } from './src/ui';
+import { finishWhoopLogin, isWhoopRedirect } from './src/whoop';
 
-const TABS = ['Today', 'Status', 'Quests'] as const;
+const TABS = ['Today', 'Food', 'Status', 'Quests'] as const;
+type Tab = (typeof TABS)[number];
 
 export default function App() {
+  // If the typeface fails to load the app still opens, in the system font.
+  const [fontsReady, fontError] = useFonts({ Cinzel_700Bold, Cinzel_900Black });
+  if (!fontsReady && !fontError) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
@@ -21,8 +28,23 @@ export default function App() {
 
 function Shell() {
   const insets = useSafeAreaInsets();
-  const { state, act, problem, levelUp, clearLevelUp } = useGame();
-  const [tab, setTab] = useState<(typeof TABS)[number]>('Today');
+  const { state, act, problem, levelUp, clearLevelUp, syncWhoop, gain } = useGame();
+  const [tab, setTab] = useState<Tab>('Today');
+  const [notice, setNotice] = useState('');
+
+  // WHOOP sends the user back to levelup://whoop?code=... after they approve access.
+  useEffect(() => {
+    const handle = (url?: string | null) => {
+      if (!url || !isWhoopRedirect(url)) return;
+      finishWhoopLogin(url)
+        .then(syncWhoop)
+        .then((msg) => setNotice(`WHOOP connected. ${msg}`))
+        .catch((e) => setNotice(e instanceof Error ? e.message : 'WHOOP sign-in failed.'));
+    };
+    Linking.getInitialURL().then(handle).catch(() => {});
+    const sub = Linking.addEventListener('url', (e) => handle(e.url));
+    return () => sub.remove();
+  }, [syncWhoop]);
 
   if (!state) {
     return (
@@ -45,58 +67,140 @@ function Shell() {
           Could not save. Free up storage on the phone, then tick something again.
         </Text>
       )}
+      {!!notice && (
+        <Pressable onPress={() => setNotice('')} accessibilityRole="button" accessibilityLabel="Dismiss message">
+          <Text style={{ backgroundColor: C.accentSoft, color: C.text, padding: 10, textAlign: 'center', fontWeight: '600' }}>{notice}  ·  tap to hide</Text>
+        </Pressable>
+      )}
       <View style={{ flex: 1 }}>
         {tab === 'Today' && <Today s={state} act={act} />}
+        {tab === 'Food' && <Food s={state} act={act} />}
         {tab === 'Status' && <Status s={state} act={act} />}
-        {tab === 'Quests' && <Manage s={state} act={act} />}
+        {tab === 'Quests' && <Manage s={state} act={act} syncWhoop={syncWhoop} />}
       </View>
       <View
         accessibilityRole="tablist"
-        style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card, paddingBottom: insets.bottom }}
+        style={{
+          flexDirection: 'row',
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: C.rule,
+          backgroundColor: C.bg,
+          paddingBottom: insets.bottom,
+        }}
       >
-        {TABS.map((t) => (
-          <Pressable
-            key={t}
-            onPress={() => setTab(t)}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: tab === t }}
-            style={{ flex: 1, height: 56, alignItems: 'center', justifyContent: 'center', gap: 5 }}
-          >
-            <View style={{ width: 20, height: 3, borderRadius: 2, backgroundColor: tab === t ? C.accent : 'transparent' }} />
-            <Text style={{ color: tab === t ? C.text : C.dim, fontWeight: '700', fontSize: 14 }}>{t}</Text>
-          </Pressable>
-        ))}
+        {TABS.map((t) => {
+          const on = tab === t;
+          return (
+            <Pressable
+              key={t}
+              onPress={() => setTab(t)}
+              accessibilityRole="tab"
+              accessibilityLabel={t}
+              accessibilityState={{ selected: on }}
+              style={{ flex: 1, height: 58, alignItems: 'center', justifyContent: 'center', gap: 6 }}
+            >
+              <TabIcon tab={t} color={on ? C.accent : C.dim} />
+              <Text style={{ fontFamily: F.display, color: on ? C.accent : C.dim, fontSize: 10, letterSpacing: 1.6 }}>{t.toUpperCase()}</Text>
+            </Pressable>
+          );
+        })}
       </View>
+      {gain && !levelUp && <XpFloat key={gain.key} amount={gain.amount} bottom={insets.bottom + 84} />}
       {levelUp && <LevelUpOverlay info={levelUp} onClose={clearLevelUp} />}
     </View>
   );
 }
 
+// Three tiny icons drawn with plain views: no icon font to ship or load.
+function TabIcon({ tab, color }: { tab: Tab; color: string }) {
+  if (tab === 'Today')
+    return (
+      <View style={{ width: 20, height: 20, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ width: 14, height: 14, borderWidth: 1.5, borderColor: color, alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '45deg' }] }}>
+          <View style={{ width: 5, height: 5, backgroundColor: color }} />
+        </View>
+      </View>
+    );
+  if (tab === 'Food')
+    return (
+      <View style={{ width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: color, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+      </View>
+    );
+  if (tab === 'Status')
+    return (
+      <View style={{ height: 20, flexDirection: 'row', alignItems: 'flex-end', gap: 3 }}>
+        {[8, 14, 20].map((h) => (
+          <View key={h} style={{ width: 5, height: h, borderRadius: 1.5, backgroundColor: color }} />
+        ))}
+      </View>
+    );
+  return (
+    <View style={{ height: 20, justifyContent: 'center', gap: 4 }}>
+      {[20, 20, 12].map((w, i) => (
+        <View key={i} style={{ width: w, height: 2.5, borderRadius: 1.5, backgroundColor: color }} />
+      ))}
+    </View>
+  );
+}
+
+/** "+15 XP" drifting up from the bottom each time XP changes. */
+function XpFloat({ amount, bottom }: { amount: number; bottom: number }) {
+  const t = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(t, { toValue: 1, duration: 1100, useNativeDriver: true }).start();
+  }, [t]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        alignSelf: 'center',
+        bottom,
+        opacity: t.interpolate({ inputRange: [0, 0.15, 0.7, 1], outputRange: [0, 1, 1, 0] }),
+        transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [0, -46] }) }],
+      }}
+    >
+      <Text style={{ fontFamily: F.black, color: amount < 0 ? C.danger : C.accent, fontSize: 24, letterSpacing: 1 }}>
+        {amount < 0 ? `−${-amount}` : `+${amount}`} XP
+      </Text>
+    </Animated.View>
+  );
+}
+
 // A plain overlay, not a Modal: iOS cannot present a second Modal while a sheet is still closing.
 function LevelUpOverlay({ info, onClose }: { info: LevelUp; onClose: () => void }) {
-  const scale = useRef(new Animated.Value(0.6)).current;
+  const scale = useRef(new Animated.Value(0.5)).current;
+  const fade = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    scale.setValue(0.6);
-    Animated.spring(scale, { toValue: 1, friction: 5, useNativeDriver: true }).start();
-  }, [info, scale]);
+    scale.setValue(0.5);
+    fade.setValue(0);
+    Animated.parallel([
+      Animated.spring(scale, { toValue: 1, friction: 5, tension: 120, useNativeDriver: true }),
+      Animated.timing(fade, { toValue: 1, duration: 180, useNativeDriver: true }),
+    ]).start();
+  }, [info, scale, fade]);
 
   return (
-    <Pressable
-      onPress={onClose}
-      accessibilityRole="button"
-      accessibilityLabel="Dismiss level up"
-      style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(5,6,9,0.94)', alignItems: 'center', justifyContent: 'center', padding: 32 }]}
-    >
-      <Animated.View style={{ alignItems: 'center', gap: 10, transform: [{ scale }] }}>
-        <Label color={C.accent}>{info.rankUp ? 'Rank up' : 'Level up'}</Label>
-        <Text style={{ color: C.text, fontSize: 88, fontWeight: '900', fontVariant: ['tabular-nums'] }}>{info.level}</Text>
-        <View style={{ borderWidth: 2, borderColor: info.color, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 6 }}>
-          <Text style={{ color: info.color, fontSize: 20, fontWeight: '900' }}>
-            Rank {info.rank} · {info.title}
+    <Animated.View style={[StyleSheet.absoluteFill, { opacity: fade }]}>
+      <Pressable
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss level up"
+        style={{ flex: 1, backgroundColor: 'rgba(5,6,9,0.95)', alignItems: 'center', justifyContent: 'center', padding: 32 }}
+      >
+        <Animated.View style={{ alignItems: 'center', transform: [{ scale }] }}>
+          <Text style={{ fontFamily: F.display, color: C.accent, fontSize: 20, letterSpacing: 8, textTransform: 'uppercase' }}>{info.rankUp ? 'Rank up' : 'Level up'}</Text>
+          <Text style={{ fontFamily: F.black, color: C.text, fontSize: 112, lineHeight: 130 }}>
+            {info.level}
           </Text>
-        </View>
-        <Text style={[st.dim, { marginTop: 18 }]}>Tap to continue</Text>
-      </Animated.View>
-    </Pressable>
+          <View style={[st.row, { gap: 12, marginTop: 4 }]}>
+            <RankBadge rank={info.rank} color={info.color} size={52} />
+            <Text style={{ fontFamily: F.display, color: info.color, fontSize: 20, letterSpacing: 2.5, textTransform: 'uppercase' }}>{info.title}</Text>
+          </View>
+          <Text style={[st.dim, { marginTop: 36 }]}>Tap to continue</Text>
+        </Animated.View>
+      </Pressable>
+    </Animated.View>
   );
 }

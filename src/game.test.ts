@@ -6,20 +6,27 @@ const D = '2026-12-01'; // a Tuesday
 const fresh = () => g.initial(D);
 const byTitle = (s: g.State, t: string) => s.quests.find((q) => q.title === t)!;
 const clearAll = (s: g.State) => {
-  const need = Math.max(0, ...g.questsFor(s).filter((q) => q.auto).map((q) => q.target));
-  for (let i = 0; i < need; i++) {
-    s = g.addTodo(s, `task ${i}`, 0);
-    s = g.toggleTodo(s, s.todos.at(-1)!.id);
+  for (const q of g.questsFor(s)) {
+    if (q.auto === 'todos') {
+      while (s.todos.filter((t) => t.doneOn === s.day).length < q.target) {
+        s = g.addTodo(s, `task ${s.todos.length}`, 0);
+        s = g.toggleTodo(s, s.todos.at(-1)!.id);
+      }
+    } else if (q.auto === 'protein') s = g.addFood(s, 3, [{ name: 'shake', protein: q.target, kcal: 100 }]);
+    else if (q.auto === 'kcal') continue;
+    else s = g.setProgress(s, q.id, q.target);
   }
-  for (const q of g.questsFor(s)) if (!q.auto) s = g.setProgress(s, q.id, q.target);
   return s;
 };
+const N = g.initial(D).quests.length;
 
 test('levels: thresholds and ranks', () => {
   assert.deepEqual(g.levelFor(0), { level: 1, into: 0, need: 100 });
   assert.equal(g.levelFor(99).level, 1);
   assert.equal(g.levelFor(100).level, 2);
-  assert.deepEqual(g.levelFor(100 + 140 + 5), { level: 3, into: 5, need: 180 });
+  assert.deepEqual(g.levelFor(100 + 127 + 5), { level: 3, into: 5, need: 154 });
+  assert.equal(g.levelFor(70_241).level, 69);
+  assert.equal(g.levelFor(70_242).level, 70); // rank S
   assert.equal(g.rankFor(1).rank, 'E');
   assert.equal(g.rankFor(10).rank, 'D');
   assert.equal(g.rankFor(69).rank, 'A');
@@ -202,7 +209,7 @@ test('deleting the last unfinished quest triggers the bonus', () => {
 test('areas: delete removes its quests, tasks and the last area are protected', () => {
   let s = fresh();
   s = g.saveArea(s, { name: 'Study', stat: 'Mind', color: '#fff' });
-  assert.equal(s.areas.length, 6);
+  assert.equal(s.areas.length, 9);
   s = g.deleteArea(s, 'meals');
   assert.ok(!s.quests.some((q) => q.areaId === 'meals'));
   assert.equal(g.deleteArea(s, 'tasks'), s);
@@ -230,7 +237,7 @@ test('log anything pays XP, can be deleted, and suggests a quest after 3 days', 
 
 test('hydrate: bad data gives a fresh game, old saves roll forward and keep new settings', () => {
   assert.equal(g.hydrate(null, D).xp, 0);
-  assert.equal(g.hydrate({ junk: true }, D).quests.length, 13);
+  assert.equal(g.hydrate({ junk: true }, D).quests.length, N);
   const saved = JSON.parse(JSON.stringify({ ...g.tapQuest(fresh(), fresh().quests[0].id), settings: { reminders: true } }));
   saved.xp = 500;
   const s = g.hydrate(saved, g.addDays(D, 1));
@@ -246,6 +253,168 @@ test('a full week of perfect days: streak 7 and the multiplier applies', () => {
   assert.equal(s.streak, 7);
   assert.equal(s.history.length, 7);
   assert.equal(g.tapQuest(s, byTitle(s, 'Breakfast').id).xp - s.xp, Math.round(10 * 1.14));
+  assert.ok(s.history.every((h) => h.done === h.total));
   assert.equal(g.grade(13, 13), 'S');
   assert.equal(g.grade(0, 13), 'E');
+});
+
+test('privileges: each missed day in a row locks one more, a cleared day unlocks all', () => {
+  let s = fresh();
+  assert.equal(s.privileges.length, 4);
+  assert.deepEqual(g.atStake(s).map((p) => p.title), ['Video games']);
+  s = g.rollover(s, g.addDays(D, 1));
+  assert.deepEqual(g.lockedPrivileges(s).map((p) => p.title), ['Video games']);
+  assert.equal(g.atStake(s).length, 2);
+  s = g.rollover(s, g.addDays(D, 2));
+  assert.equal(s.locked.length, 2);
+  s = g.rollover(s, g.addDays(D, 9));
+  assert.equal(s.locked.length, 4); // never more than there are
+  s = clearAll(s);
+  assert.equal(s.locked.length, 4); // still locked for the rest of today
+  s = g.rollover(s, g.addDays(D, 10));
+  assert.deepEqual(s.locked, []);
+  assert.equal(s.missRun, 0);
+});
+
+test('privileges: breaking a lock costs XP once, never below zero, and can be undone', () => {
+  let s = g.rollover({ ...fresh(), xp: 120 }, g.addDays(D, 1));
+  const id = s.locked[0];
+  assert.equal(g.breakLock(s, s.privileges[3].id), s); // not locked: nothing happens
+  s = g.breakLock(s, id);
+  assert.equal(s.xp, 70);
+  assert.equal(s.dayXp, 0);
+  assert.equal(g.breakLock(s, id), s); // once a day
+  assert.equal(g.suggestion(s), null);
+  s = g.deleteLog(s, s.logs[0].id);
+  assert.equal(s.xp, 120);
+  assert.deepEqual(s.broken, []);
+  s = g.breakLock({ ...s, xp: 20 }, id);
+  assert.equal(s.xp, 0);
+  assert.equal(s.logs[0].xp, -20);
+});
+
+test('privileges: reorder, add, delete', () => {
+  let s = g.addPrivilege(fresh(), ' Dessert ');
+  assert.equal(s.privileges.at(-1)!.title, 'Dessert');
+  s = g.movePrivilegeUp(s, s.privileges[1].id);
+  assert.equal(s.privileges[0].title, 'Social media');
+  assert.equal(g.movePrivilegeUp(s, s.privileges[0].id), s);
+  s = g.rollover(s, g.addDays(D, 1));
+  assert.deepEqual(g.lockedPrivileges(s).map((p) => p.title), ['Social media']);
+  s = g.deletePrivilege(s, s.locked[0]);
+  assert.deepEqual(s.locked, []);
+  assert.equal(s.privileges.length, 4);
+});
+
+test('hydrate: a save from before privileges existed gets the defaults', () => {
+  const old = JSON.parse(JSON.stringify(fresh()));
+  delete old.privileges;
+  delete old.locked;
+  delete old.broken;
+  delete old.missRun;
+  const s = g.hydrate(old, g.addDays(D, 1));
+  assert.equal(s.privileges.length, 4);
+  assert.equal(s.locked.length, 1);
+});
+
+test('bonus quests pay XP but are not needed to clear the day', () => {
+  let s = clearAll(fresh());
+  assert.ok(g.questsFor(s).some((q) => q.optional && !g.isDone(s, q)));
+  assert.equal(g.remaining(s), 0);
+  assert.equal(s.bonus, 50);
+  const xp = s.xp;
+  s = g.tapQuest(s, byTitle(s, 'Skincare').id); // un-tick a bonus quest
+  assert.equal(s.xp, xp - 5);
+  assert.equal(s.bonus, 50);
+  const next = g.rollover(s, g.addDays(D, 1));
+  assert.equal(next.streak, 1);
+  assert.equal(next.history[0].total, g.coreFor(s).length);
+});
+
+test('food log: totals, meal quests complete themselves, protein quest follows the log', () => {
+  let s = fresh();
+  const breakfast = byTitle(s, 'Breakfast');
+  const protein = byTitle(s, 'Protein');
+  s = g.addFood(s, 0, [
+    { name: 'Eggs', kcal: 210, protein: 18, carbs: 1, fat: 15 },
+    { name: ' Toast ', kcal: 160.4, protein: 6 },
+    { name: '  ', kcal: 999 },
+  ]);
+  assert.equal(s.food.length, 2);
+  assert.deepEqual(g.foodTotals(s), { kcal: 370, protein: 24, carbs: 1, fat: 15 });
+  assert.ok(g.isDone(s, breakfast));
+  assert.equal(s.xp, 10);
+  assert.equal(g.tapQuest(s, breakfast.id), s); // logged meals cannot be un-ticked by hand
+  assert.equal(s.progress[protein.id], 24);
+  s = g.addFood(s, 3, [{ name: 'Shake', kcal: 300, protein: 100 }]);
+  assert.ok(g.isDone(s, protein));
+  assert.equal(s.xp, 30);
+  s = g.deleteFood(s, s.food.at(-1)!.id);
+  assert.equal(s.xp, 10);
+  s = g.deleteFood(s, s.food[0].id);
+  s = g.deleteFood(s, s.food[0].id);
+  assert.equal(s.xp, 0);
+  s = g.tapQuest(s, breakfast.id); // nothing logged: a hand tick still works
+  assert.equal(s.xp, 10);
+});
+
+test('profile sets calorie and protein targets on the quests', () => {
+  const p: g.Profile = { sex: 'm', age: 25, heightCm: 180, weightKg: 75, activity: 1, goal: 'bulk' };
+  const t = g.targetsFor(p);
+  assert.equal(t.protein, 135);
+  assert.equal(t.kcal, 2650); // BMR 1755 x 1.375 x 1.1 = 2654, rounded to 50
+  assert.ok(g.targetsFor({ ...p, goal: 'cut' }).kcal < t.burn);
+  const s = g.saveProfile(fresh(), p);
+  assert.equal(byTitle(s, 'Protein').target, 135);
+  assert.equal(byTitle(s, 'Calories').target, 2650);
+});
+
+test('favourites toggle by name', () => {
+  const f = { name: 'Oats', kcal: 300, protein: 10, carbs: 50, fat: 6 };
+  let s = g.toggleFavorite(fresh(), f);
+  assert.equal(s.favorites.length, 1);
+  s = g.toggleFavorite(s, { ...f, name: 'oats' });
+  assert.equal(s.favorites.length, 0);
+});
+
+test('sleep: a record completes the quest, without one it is ticked by hand', () => {
+  let s = fresh();
+  const q = byTitle(s, 'Sleep 7+ hours');
+  s = g.setSleep(s, s.day, { hours: 6.44, source: 'whoop' });
+  assert.equal(s.progress[q.id], 6.4);
+  assert.ok(!g.isDone(s, q));
+  s = g.setSleep(s, s.day, { hours: 7.6, performance: 88, source: 'whoop' });
+  assert.ok(g.isDone(s, q));
+  assert.equal(g.tapQuest(s, q.id), s);
+  s = g.setSleep(s, s.day, null);
+  s = g.tapQuest(s, q.id);
+  assert.ok(g.isDone(s, q));
+});
+
+test('quick edits: log sets past the target, nudge the target, and keep a record', () => {
+  let s = fresh();
+  const q = byTitle(s, 'Push-ups');
+  s = g.logAmount(s, q.id, 6);
+  assert.equal(s.xp, 0);
+  s = g.logAmount(s, q.id, 8);
+  assert.equal(s.progress[q.id], 14);
+  assert.equal(s.xp, 15);
+  s = g.adjustTarget(s, q.id, 5);
+  assert.equal(byTitle(s, 'Push-ups').target, 15);
+  assert.equal(s.xp, 0); // 14 of 15: no longer complete
+  s = g.adjustTarget(s, q.id, -100);
+  assert.equal(byTitle(s, 'Push-ups').target, 1);
+  assert.equal(g.logAmount(s, byTitle(s, 'Clear tasks').id, 3), s);
+  s = g.rollover(s, g.addDays(D, 1));
+  assert.deepEqual(s.records.map((r) => [r.title, r.amount]), [['Push-ups', 14]]);
+});
+
+test('rollover drops food and sleep older than 90 days', () => {
+  let s = g.addFood(fresh(), 0, [{ name: 'Eggs', kcal: 200 }]);
+  s = g.setSleep(s, s.day, { hours: 8, source: 'manual' });
+  s = g.rollover(s, g.addDays(D, 30));
+  assert.equal(s.food.length, 1);
+  for (let i = 0; i < 4; i++) s = g.rollover(s, g.addDays(s.day, 25));
+  assert.equal(s.food.length, 0);
+  assert.deepEqual(s.sleep, {});
 });

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
+  BREAK_XP,
   CLEAR_BONUS,
   EFFORT,
   LOG_XP,
@@ -9,17 +10,24 @@ import {
   TODO_XP,
   addDays,
   addTodo,
+  adjustTarget,
+  atStake,
+  autoValue,
+  breakLock,
   deleteTodo,
   dismissSuggestion,
   grade,
   isDone,
   isStepper,
   levelFor,
+  lockedPrivileges,
   logActivity,
+  logAmount,
   parseDay,
   questsFor,
   rankFor,
   saveQuest,
+  setProgress,
   streakMult,
   suggestion,
   tapQuest,
@@ -27,7 +35,7 @@ import {
 } from './game';
 import { askForReminders } from './notify';
 import { Act } from './store';
-import { Bar, Btn, C, Card, Check, Chip, Field, Label, Sheet, buzz, st } from './ui';
+import { Banner, Btn, C, Check, Chip, Dot, F, Field, Frame, GRADE_COLOR, Gauge, Group, Heading, Label, Pips, RankBadge, Sheet, buzz, st } from './ui';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -36,16 +44,24 @@ export function Today({ s, act }: { s: State; act: Act }) {
   const [logOpen, setLogOpen] = useState(false);
   const [todo, setTodo] = useState('');
   const [diff, setDiff] = useState(0);
+  const [adjust, setAdjust] = useState<string | null>(null);
 
   const d = parseDay(s.day);
   const lv = levelFor(s.xp);
   const rank = rankFor(lv.level);
   const quests = questsFor(s);
-  const done = quests.filter((q) => isDone(s, q)).length;
-  const clear = quests.length > 0 && done === quests.length;
+  const core = quests.filter((q) => !q.optional); // bonus quests do not count towards clearing the day
+  const done = core.filter((q) => isDone(s, q)).length;
+  const clear = core.length > 0 && done === core.length;
   const mult = streakMult(s.streak);
+  const dayGrade = grade(done, core.length); // live grade for today so far
   const yesterday = s.history.at(-1)?.day === addDays(s.day, -1) ? s.history.at(-1) : undefined;
   const hint = suggestion(s);
+  const locked = lockedPrivileges(s);
+  const stake = atStake(s);
+  const colorOf = (q: Quest) => (q.penaltyDay ? C.danger : s.areas.find((a) => a.id === q.areaId)?.color ?? C.accent);
+  // Pips follow the on-screen order: area by area.
+  const ordered = s.areas.flatMap((a) => core.filter((q) => q.areaId === a.id));
 
   const submitTodo = () => {
     if (!todo.trim()) return;
@@ -56,155 +72,205 @@ export function Today({ s, act }: { s: State; act: Act }) {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView
-        contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 96 }}
+        contentContainerStyle={{ padding: 16, paddingTop: 8, gap: 14, paddingBottom: 96 }}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        <View>
-          <Label>
-            {DAYS[d.getDay()]}, {MONTHS[d.getMonth()]} {d.getDate()}
-          </Label>
-          <View style={[st.row, { justifyContent: 'space-between', marginTop: 6 }]}>
-            <Text style={st.h1}>
-              Level <Text style={st.num}>{lv.level}</Text>
+        {/* Player HUD */}
+        <Frame color={rank.color} style={{ gap: 12 }}>
+          <View style={[st.row, { justifyContent: 'space-between' }]}>
+            <Text style={st.dim}>
+              {DAYS[d.getDay()]}, {MONTHS[d.getMonth()]} {d.getDate()}
             </Text>
-            <View style={[st.row, { gap: 8 }]}>
-              <View style={{ borderColor: rank.color, borderWidth: 1.5, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 }}>
-                <Text style={{ color: rank.color, fontWeight: '900', fontSize: 15 }}>{rank.rank}</Text>
-              </View>
-              <Text style={{ color: C.dim, fontSize: 15, fontWeight: '600' }}>{rank.title}</Text>
+            <View style={[st.row, { gap: 6 }]}>
+              <Dot color={s.streak ? C.accent : C.line} />
+              <Text style={[st.num, { color: s.streak ? C.accent : C.dim, fontSize: 13, fontWeight: '700' }]}>
+                {s.streak}-day streak{mult > 1 ? `  ·  XP x${mult.toFixed(2)}` : ''}
+              </Text>
             </View>
           </View>
-          <View style={{ marginTop: 10, gap: 6 }}>
-            <Bar value={lv.into / lv.need} />
+
+          <View style={[st.row, { justifyContent: 'space-between' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 10 }}>
+              <Text style={[st.num, { fontFamily: F.black, color: C.text, fontSize: 62, lineHeight: 68 }]}>{lv.level}</Text>
+              <View style={{ paddingBottom: 10 }}>
+                <Label>Level</Label>
+                <Text style={{ fontFamily: F.display, color: rank.color, fontSize: 15, letterSpacing: 1.8, textTransform: 'uppercase' }}>{rank.title}</Text>
+              </View>
+            </View>
+            <RankBadge rank={rank.rank} color={rank.color} size={60} />
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Gauge value={lv.into / lv.need} segments={24} />
             <View style={[st.row, { justifyContent: 'space-between' }]}>
               <Text style={[st.dim, st.num]}>
-                {lv.into} / {lv.need} XP
+                <Text style={{ color: C.text, fontWeight: '700' }}>{lv.into}</Text> / {lv.need} XP
               </Text>
               <Text style={[st.dim, st.num]}>
-                Streak {s.streak} {s.streak === 1 ? 'day' : 'days'}
-                {mult > 1 ? `  ·  XP x${mult.toFixed(2)}` : ''}
+                {lv.need - lv.into} to level {lv.level + 1}
               </Text>
             </View>
           </View>
+        </Frame>
+
+        {/* Today's run */}
+        <View style={[st.card, { gap: 12 }, clear && { backgroundColor: C.accentSoft, borderColor: C.rule }]}>
+          <View style={[st.row, { justifyContent: 'space-between' }]}>
+            <Text style={[st.num, { fontFamily: F.display, color: clear ? C.accent : C.text, fontSize: 17, letterSpacing: 1.5, textTransform: 'uppercase', flexShrink: 1 }]}>
+              {clear ? 'All clear' : `${done} of ${core.length} quests`}
+            </Text>
+            <View style={[st.row, { gap: 10 }]}>
+              <Text style={[st.num, { color: C.accent, fontSize: 14, fontWeight: '800' }]}>+{s.dayXp} XP</Text>
+              <RankBadge rank={dayGrade} color={GRADE_COLOR[dayGrade]} size={44} />
+            </View>
+          </View>
+          <Pips items={ordered.map((q) => ({ color: colorOf(q), done: isDone(s, q) }))} />
+          <Text style={st.dim}>
+            {clear
+              ? `Bonus +${s.bonus} XP paid. Your streak grows at midnight.`
+              : core.length
+                ? `Clear all ${core.length} for +${Math.round(CLEAR_BONUS * mult)} XP and to keep your streak.${
+                    stake.length ? ` Miss it and you lose: ${stake.map((p) => p.title).join(', ')}.` : ''
+                  }`
+                : 'No quests scheduled today. Add some in the Quests tab.'}
+          </Text>
         </View>
 
-        <Card style={clear ? { borderColor: C.accent } : undefined}>
-          <View style={[st.row, { justifyContent: 'space-between', marginBottom: 10 }]}>
-            <Label color={clear ? C.accent : C.dim}>{clear ? 'All clear' : "Today's quests"}</Label>
-            <Text style={[st.dim, st.num]}>+{s.dayXp} XP today</Text>
-          </View>
-          <Text style={[st.h1, st.num, { marginBottom: 10 }]}>
-            {done}
-            <Text style={{ color: C.dim, fontSize: 20 }}> / {quests.length}</Text>
-          </Text>
-          <Bar value={quests.length ? done / quests.length : 0} height={8} />
-          <Text style={[st.dim, { marginTop: 10 }]}>
-            {clear
-              ? `Bonus +${s.bonus} XP paid. Streak grows at midnight.`
-              : `Clear all ${quests.length} for +${Math.round(CLEAR_BONUS * mult)} XP and to keep your streak.`}
-          </Text>
-        </Card>
-
-        {yesterday && yesterday.total > 0 && (
-          <Card style={{ paddingVertical: 12 }}>
-            <Text style={st.dim}>
-              <Text style={{ color: C.text, fontWeight: '700' }}>
-                Yesterday: {yesterday.done}/{yesterday.total}, grade {grade(yesterday.done, yesterday.total)}.
-              </Text>{' '}
-              {yesterday.done === yesterday.total ? 'Day cleared.' : 'Streak reset. A penalty quest is on today’s list.'}
+        {locked.length > 0 && (
+          <Frame color={C.danger} style={{ backgroundColor: C.dangerSoft, gap: 4 }}>
+            <Text style={{ fontFamily: F.display, color: C.danger, fontSize: 17, letterSpacing: 1.5, textTransform: 'uppercase' }}>Locked today</Text>
+            <Text style={[st.dim, { color: '#E5B7B2', marginBottom: 8 }]}>
+              You missed {s.missRun === 1 ? 'yesterday' : `${s.missRun} days in a row`}. Clear today to unlock everything tomorrow.
             </Text>
-          </Card>
+            {locked.map((p) => {
+              const broke = s.broken.includes(p.id);
+              return (
+                <View key={p.id} style={[st.row, { minHeight: 48, borderTopWidth: 1, borderTopColor: 'rgba(255,107,94,0.25)' }]}>
+                  <Text style={[st.body, { flex: 1, fontWeight: '700' }, broke && { color: C.dim, textDecorationLine: 'line-through' }]}>{p.title}</Text>
+                  {broke ? (
+                    <Text style={[st.num, { color: C.danger, fontWeight: '700' }]}>Fined</Text>
+                  ) : (
+                    <Pressable
+                      onPress={() => (buzz(true), act((x) => breakLock(x, p.id)))}
+                      accessibilityRole="button"
+                      accessibilityLabel={`I used ${p.title}, take ${BREAK_XP} XP`}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        { borderWidth: 1, borderColor: C.danger, borderRadius: 2, paddingHorizontal: 12, minHeight: 36, justifyContent: 'center' },
+                        pressed && { opacity: 0.5 },
+                      ]}
+                    >
+                      <Text style={[st.num, { color: C.danger, fontWeight: '700', fontSize: 14 }]}>I used it  −{Math.min(BREAK_XP, s.xp)} XP</Text>
+                    </Pressable>
+                  )}
+                </View>
+              );
+            })}
+          </Frame>
         )}
 
-        {!s.settings.askedReminders && (
-          <Card style={{ gap: 12 }}>
-            <Text style={st.body}>Turn on reminders? A morning start and an evening warning if quests are left.</Text>
-            <View style={[st.row, { gap: 8 }]}>
-              <Btn
-                label="Turn on"
-                style={{ flex: 1 }}
-                onPress={async () => {
-                  const ok = await askForReminders();
-                  act((x) => ({ ...x, settings: { ...x.settings, askedReminders: true, reminders: ok } }));
-                }}
-              />
-              <Btn
-                label="Not now"
-                kind="ghost"
-                style={{ flex: 1 }}
-                onPress={() => act((x) => ({ ...x, settings: { ...x.settings, askedReminders: true } }))}
-              />
-            </View>
-          </Card>
+        {yesterday && yesterday.total > 0 && (
+          <View style={[st.row, { gap: 10, paddingHorizontal: 4 }]}>
+            <Dot color={yesterday.done === yesterday.total ? C.accent : C.danger} />
+            <Text style={[st.dim, { flex: 1 }]}>
+              <Text style={{ color: C.text, fontWeight: '700' }}>
+                Yesterday {yesterday.done}/{yesterday.total}, grade {grade(yesterday.done, yesterday.total)}.
+              </Text>{' '}
+              {yesterday.done === yesterday.total ? 'Day cleared.' : 'Streak reset. A penalty quest was added.'}
+            </Text>
+          </View>
         )}
 
         {hint && (
-          <Card style={{ gap: 12 }}>
-            <Text style={st.body}>
-              You logged “{hint.title}” on 3 different days. Make it a daily quest?
-            </Text>
-            <View style={[st.row, { gap: 8 }]}>
-              <Btn label="Add quest" style={{ flex: 1 }} onPress={() => act((x) => saveQuest(x, { title: hint.title, areaId: hint.areaId }))} />
-              <Btn label="No" kind="ghost" style={{ flex: 1 }} onPress={() => act((x) => dismissSuggestion(x, hint.title))} />
-            </View>
-          </Card>
+          <Banner
+            actions={[
+              { label: 'Add quest', primary: true, onPress: () => act((x) => saveQuest(x, { title: hint.title, areaId: hint.areaId })) },
+              { label: 'No', onPress: () => act((x) => dismissSuggestion(x, hint.title)) },
+            ]}
+          >
+            You logged “{hint.title}” on 3 different days. Make it a daily quest?
+          </Banner>
+        )}
+
+        {!s.settings.askedReminders && (
+          <Banner
+            actions={[
+              {
+                label: 'Turn on',
+                primary: true,
+                onPress: async () => {
+                  const ok = await askForReminders();
+                  act((x) => ({ ...x, settings: { ...x.settings, askedReminders: true, reminders: ok } }));
+                },
+              },
+              { label: 'Not now', onPress: () => act((x) => ({ ...x, settings: { ...x.settings, askedReminders: true } })) },
+            ]}
+          >
+            Turn on reminders? A morning start, and an evening warning if quests are left.
+          </Banner>
         )}
 
         {s.areas.map((a) => {
           const qs = quests.filter((q) => q.areaId === a.id);
           const isTasks = a.id === 'tasks';
           if (!qs.length && !isTasks) return null;
+          const areaDone = qs.filter((q) => isDone(s, q)).length;
           return (
-            <View key={a.id} style={{ gap: 8 }}>
-              <View style={[st.row, { justifyContent: 'space-between', marginTop: 6 }]}>
-                <View style={[st.row, { gap: 8 }]}>
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: a.color }} />
-                  <Label color={C.text}>{a.name}</Label>
-                </View>
-                <Text style={[st.dim, st.num]}>
-                  {qs.filter((q) => isDone(s, q)).length}/{qs.length}
-                </Text>
-              </View>
+            <View key={a.id} style={{ gap: 8, marginTop: 8 }}>
+              <Heading
+                color={a.color}
+                right={
+                  <Text style={[st.num, { color: qs.length && areaDone === qs.length ? a.color : C.dim, fontSize: 13, fontWeight: '700' }]}>
+                    {areaDone}/{qs.length}
+                  </Text>
+                }
+              >
+                {a.name}
+              </Heading>
 
-              {qs.map((q) => (
-                <QuestRow key={q.id} s={s} q={q} color={a.color} onPress={() => (buzz(), act((x) => tapQuest(x, q.id)))} />
-              ))}
+              <Group>
+                {qs.map((q) => (
+                  <QuestRow key={q.id} s={s} q={q} color={colorOf(q)} onPress={() => (buzz(), act((x) => tapQuest(x, q.id)))} onMore={() => setAdjust(q.id)} />
+                ))}
 
-              {isTasks && (
-                <>
-                  {s.todos.map((t) => (
+                {isTasks &&
+                  s.todos.map((t) => (
                     <Pressable
                       key={t.id}
                       onPress={() => (buzz(), act((x) => toggleTodo(x, t.id)))}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: !!t.doneOn }}
                       accessibilityLabel={t.title}
-                      style={({ pressed }) => [rowStyle, pressed && { opacity: 0.6 }]}
+                      style={({ pressed }) => [st.questRow, pressed && { backgroundColor: C.raised }]}
                     >
                       <Check done={!!t.doneOn} color={a.color} />
                       <View style={{ flex: 1 }}>
                         <Text style={[st.body, !!t.doneOn && doneText]}>{t.title}</Text>
                         <Text style={st.dim}>{EFFORT[t.difficulty]} task</Text>
                       </View>
-                      <Text style={[xpText, st.num]}>+{t.xp ?? Math.round(TODO_XP[t.difficulty] * mult)}</Text>
+                      <Text style={[xpText, st.num, !!t.doneOn && { color: C.dim }]}>+{t.xp ?? Math.round(TODO_XP[t.difficulty] * mult)}</Text>
                       {!t.doneOn && (
-                        <Pressable onPress={() => act((x) => deleteTodo(x, t.id))} hitSlop={10} accessibilityLabel={`Delete ${t.title}`}>
-                          <Text style={{ color: C.dim, fontSize: 20, paddingLeft: 4 }}>×</Text>
+                        <Pressable onPress={() => act((x) => deleteTodo(x, t.id))} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Delete ${t.title}`}>
+                          <Text style={{ color: C.dim, fontSize: 22, paddingLeft: 4 }}>×</Text>
                         </Pressable>
                       )}
                     </Pressable>
                   ))}
-                  <Card style={{ gap: 10, padding: 12 }}>
+
+                {isTasks && (
+                  <View style={{ padding: 12, gap: 10 }}>
                     <View style={[st.row, { gap: 8 }]}>
-                      <Field
+                      <TextInput
                         value={todo}
                         onChangeText={setTodo}
                         placeholder="Add a task for today"
+                        placeholderTextColor={C.dim}
+                        selectionColor={C.accent}
                         returnKeyType="done"
                         onSubmitEditing={submitTodo}
                         accessibilityLabel="New task"
-                        style={{ flex: 1 }}
+                        style={[st.field, { flex: 1, borderWidth: 0, backgroundColor: C.raised }]}
                       />
                       <Btn label="Add" onPress={submitTodo} disabled={!todo.trim()} style={{ minHeight: 46, paddingHorizontal: 16 }} />
                     </View>
@@ -213,9 +279,9 @@ export function Today({ s, act }: { s: State; act: Act }) {
                         <Chip key={e} label={`${e} +${TODO_XP[i]}`} on={diff === i} color={a.color} onPress={() => setDiff(i)} />
                       ))}
                     </View>
-                  </Card>
-                </>
-              )}
+                  </View>
+                )}
+              </Group>
             </View>
           );
         })}
@@ -225,43 +291,117 @@ export function Today({ s, act }: { s: State; act: Act }) {
         onPress={() => setLogOpen(true)}
         accessibilityRole="button"
         accessibilityLabel="Log an activity"
-        style={({ pressed }) => [fab, pressed && { opacity: 0.7 }]}
+        style={({ pressed }) => [fab, pressed && { transform: [{ scale: 0.96 }] }]}
       >
-        <Text style={{ color: C.bg, fontWeight: '800', fontSize: 16 }}>+ Log</Text>
+        <Text style={{ color: C.bg, fontWeight: '900', fontSize: 20, marginTop: -2 }}>+</Text>
+        <Text style={{ fontFamily: F.display, color: C.bg, fontSize: 13, letterSpacing: 2 }}>LOG</Text>
       </Pressable>
 
       <LogSheet s={s} act={act} visible={logOpen} onClose={() => setLogOpen(false)} />
+      {adjust && <AdjustSheet s={s} act={act} questId={adjust} onClose={() => setAdjust(null)} />}
     </View>
   );
 }
 
-function QuestRow({ s, q, color, onPress }: { s: State; q: Quest; color: string; onPress: () => void }) {
+function QuestRow({ s, q, color, onPress, onMore }: { s: State; q: Quest; color: string; onPress: () => void; onMore: () => void }) {
   const done = isDone(s, q);
   const cur = s.progress[q.id] ?? 0;
-  const counts = isStepper(q) || !!q.auto;
-  const penalty = !!q.penaltyDay;
-  const sub = q.auto
-    ? `${cur}/${q.target} done. Fills as you finish tasks below.`
-    : q.target > 1
-      ? `${counts ? `${cur}/` : ''}${q.target} ${q.unit}${isStepper(q) && !done ? '  ·  tap to add 1' : ''}`
-      : '';
+  const fromData = !!q.auto && autoValue(s, q) !== undefined; // filled in from tasks, the food log or sleep data
+  const quantity = q.target > 1 && !q.auto && !q.penaltyDay; // push-ups, minutes, pages: can log sets and nudge the target
+  const showCount = q.target > 1 && (isStepper(q) || fromData || cur > 0);
+  const hint =
+    q.auto === 'todos'
+      ? 'fills as you finish tasks below'
+      : q.auto === 'sleep'
+        ? fromData
+          ? s.sleep[s.day]?.source === 'whoop'
+            ? 'from WHOOP'
+            : 'from your entry'
+          : 'tap if you slept enough'
+        : fromData
+          ? 'from your food log'
+          : isStepper(q) && !done
+            ? 'tap to add 1'
+            : q.adaptive
+              ? 'adapts'
+              : '';
+  const amount = q.target > 1 ? `${showCount ? `${cur}/` : ''}${q.target} ${q.unit}` : '';
+  const sub = [amount, hint, q.optional ? 'bonus' : ''].filter(Boolean).join('  ·  ');
   return (
     <Pressable
       onPress={onPress}
-      disabled={!!q.auto}
+      disabled={fromData}
       accessibilityRole="checkbox"
       accessibilityState={{ checked: done }}
       accessibilityLabel={`${q.title}${sub ? `, ${sub}` : ''}`}
-      style={({ pressed }) => [rowStyle, penalty && { borderColor: C.danger }, pressed && { opacity: 0.6 }]}
+      style={({ pressed }) => [st.questRow, !!q.penaltyDay && { backgroundColor: C.dangerSoft }, pressed && { backgroundColor: C.raised }]}
     >
-      <Check done={done} color={penalty ? C.danger : color} partial={counts && cur > 0 ? cur : undefined} />
+      <Check done={done} color={color} partial={showCount && cur > 0 && cur < 100 ? Math.floor(cur) : undefined} />
       <View style={{ flex: 1 }}>
         <Text style={[st.body, done && doneText]}>{q.title}</Text>
         {!!sub && <Text style={[st.dim, st.num]}>{sub}</Text>}
-        {q.adaptive && !q.auto && <Text style={st.dim}>Adapts to you</Text>}
       </View>
       <Text style={[xpText, st.num, done && { color: C.dim }]}>+{s.awarded[q.id] ?? Math.round(q.xp * streakMult(s.streak))}</Text>
+      {quantity && (
+        <Pressable onPress={onMore} hitSlop={10} accessibilityRole="button" accessibilityLabel={`Log sets or change the target for ${q.title}`}>
+          <Text style={{ color: C.text, fontSize: 20, fontWeight: '900', paddingLeft: 6, letterSpacing: 1 }}>···</Text>
+        </Pressable>
+      )}
     </Pressable>
+  );
+}
+
+/** Quick edits without leaving Today: log a set, or nudge the daily target up or down. */
+function AdjustSheet({ s, act, questId, onClose }: { s: State; act: Act; questId: string; onClose: () => void }) {
+  const [amount, setAmount] = useState('');
+  const q = s.quests.find((x) => x.id === questId);
+  if (!q) return null;
+  const cur = s.progress[q.id] ?? 0;
+  const best = Math.max(cur, ...s.records.filter((r) => r.questId === q.id).map((r) => r.amount));
+  const add = (n: number) => {
+    if (!(n > 0)) return;
+    buzz();
+    act((x) => logAmount(x, q.id, n));
+    setAmount('');
+  };
+  return (
+    <Sheet visible onClose={onClose} title={q.title}>
+      <Text style={[st.display, st.num, { fontSize: 34 }]}>
+        {cur}
+        <Text style={{ fontFamily: 'System', color: C.dim, fontSize: 16, fontWeight: '600' }}>
+          {' '}/ {q.target} {q.unit} today
+        </Text>
+      </Text>
+      <Text style={[st.dim, st.num]}>
+        Best day: {best} {q.unit}
+      </Text>
+
+      <Label>Log what you just did</Label>
+      <View style={[st.row, { gap: 8 }]}>
+        <Field value={amount} onChangeText={setAmount} placeholder={q.unit || 'amount'} keyboardType="number-pad" accessibilityLabel="Amount done" style={{ flex: 1 }} />
+        <Btn label="Add" onPress={() => add(Math.round(Number(amount) || 0))} disabled={!(Number(amount) > 0)} />
+      </View>
+      <View style={st.wrap}>
+        {[1, 5, 10, 20].map((n) => (
+          <Chip key={n} label={`+${n}`} on={false} onPress={() => add(n)} />
+        ))}
+        <Chip label="Reset today" on={false} onPress={() => act((x) => setProgress(x, q.id, 0))} />
+      </View>
+
+      <Label>Daily target</Label>
+      <View style={[st.row, { gap: 8, justifyContent: 'space-between' }]}>
+        {[-5, -1].map((n) => (
+          <Chip key={n} label={`−${-n}`} on={false} onPress={() => act((x) => adjustTarget(x, q.id, n))} />
+        ))}
+        <Text style={[st.display, st.num, { fontSize: 20, flex: 1, textAlign: 'center' }]}>
+          {q.target} {q.unit}
+        </Text>
+        {[1, 5].map((n) => (
+          <Chip key={n} label={`+${n}`} on={false} onPress={() => act((x) => adjustTarget(x, q.id, n))} />
+        ))}
+      </View>
+      <Btn label="Done" onPress={onClose} />
+    </Sheet>
   );
 }
 
@@ -270,7 +410,7 @@ function LogSheet({ s, act, visible, onClose }: { s: State; act: Act; visible: b
   const [areaId, setAreaId] = useState(s.areas[0]?.id ?? '');
   const [effort, setEffort] = useState(1);
   const area = s.areas.find((a) => a.id === areaId) ?? s.areas[0];
-  const recent = [...new Map(s.logs.map((l) => [l.title.toLowerCase(), l])).values()].slice(0, 6);
+  const recent = [...new Map(s.logs.filter((l) => l.xp >= 0).map((l) => [l.title.toLowerCase(), l])).values()].slice(0, 6);
   const xp = Math.round(LOG_XP[effort] * streakMult(s.streak));
 
   return (
@@ -318,33 +458,23 @@ function LogSheet({ s, act, visible, onClose }: { s: State; act: Act; visible: b
   );
 }
 
-const rowStyle = {
-  flexDirection: 'row',
-  alignItems: 'center',
-  gap: 12,
-  backgroundColor: C.card,
-  borderRadius: 14,
-  borderWidth: 1,
-  borderColor: C.line,
-  paddingHorizontal: 14,
-  paddingVertical: 12,
-  minHeight: 56,
-} as const;
 const doneText = { color: C.dim, textDecorationLine: 'line-through' } as const;
 const xpText = { color: C.accent, fontWeight: '700', fontSize: 14 } as const;
 const fab = {
   position: 'absolute',
   right: 16,
   bottom: 16,
+  flexDirection: 'row',
+  gap: 6,
   backgroundColor: C.accent,
-  borderRadius: 26,
-  minHeight: 48,
-  paddingHorizontal: 18,
+  borderRadius: 2,
+  minHeight: 50,
+  paddingHorizontal: 20,
   alignItems: 'center',
   justifyContent: 'center',
   shadowColor: '#000',
-  shadowOpacity: 0.4,
-  shadowRadius: 10,
-  shadowOffset: { width: 0, height: 4 },
+  shadowOpacity: 0.45,
+  shadowRadius: 12,
+  shadowOffset: { width: 0, height: 6 },
   elevation: 6,
 } as const;

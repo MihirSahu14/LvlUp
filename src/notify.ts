@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as N from 'expo-notifications';
-import { State, remaining } from './game';
+import { State, atStake, remaining } from './game';
 
 if (Platform.OS !== 'web') {
   N.setNotificationHandler({
@@ -31,13 +31,15 @@ export async function syncReminders(s: State, now = new Date()) {
 
     // Tonight says exactly what is left. The next evenings cover days the app is never opened.
     const left = remaining(s);
+    const stake = atStake(s).map((p) => p.title).join(', ');
+    const lose = stake ? ` Miss it and you lose: ${stake}.` : '';
     for (let i = 0; i < 4; i++) {
       const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, s.settings.eveningHour, 0, 0);
       if (date <= now || (i === 0 && left === 0)) continue;
       const body =
         i === 0
-          ? `${left} quest${left === 1 ? '' : 's'} left today.${s.streak ? ` Your ${s.streak}-day streak is on the line.` : ''}`
-          : 'Your quests are waiting. Miss the day and a penalty is added.';
+          ? `${left} quest${left === 1 ? '' : 's'} left today.${s.streak ? ` Your ${s.streak}-day streak is on the line.` : ''}${lose}`
+          : `Your quests are waiting.${lose || ' Miss the day and a penalty is added.'}`;
       await N.scheduleNotificationAsync({
         content: { title: i === 0 ? 'Day is not cleared yet' : 'You have not checked in', body },
         trigger: { type: N.SchedulableTriggerInputTypes.DATE, date },

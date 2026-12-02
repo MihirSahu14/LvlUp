@@ -22,6 +22,11 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "backgroundColor": "#0D0E12"
+    "backgroundColor": "#0D0E12",
+    "plugins": [
+      "expo-secure-store",
+      "expo-font"
+    ],
+    "scheme": "levelup"
   }
 }

@@ -1,9 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Switch, Text, View } from 'react-native';
-import { ALL_DAYS, Area, Quest, State, deleteArea, deleteQuest, initial, saveArea, saveQuest } from './game';
+import { Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import {
+  ALL_DAYS,
+  Area,
+  BREAK_XP,
+  Quest,
+  State,
+  addPrivilege,
+  deleteArea,
+  deletePrivilege,
+  deleteQuest,
+  initial,
+  movePrivilegeUp,
+  saveArea,
+  saveQuest,
+} from './game';
 import { askForReminders } from './notify';
+import { getSecret, setSecret } from './secrets';
+import { WHOOP_REDIRECT, disconnectWhoop, startWhoopLogin, whoopConnected } from './whoop';
 import { Act } from './store';
-import { AREA_COLORS, Btn, C, Card, Chip, Field, Label, Sheet, st } from './ui';
+import { AREA_COLORS, Btn, C, Chip, Dot, Field, Group, Label, Sheet, st } from './ui';
 
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -13,9 +29,10 @@ const daysLabel = (days: number[]) =>
 
 type QuestDraft = Partial<Quest> & { areaId: string };
 
-export function Manage({ s, act }: { s: State; act: Act }) {
+export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: () => Promise<string> }) {
   const [quest, setQuest] = useState<QuestDraft | null>(null);
   const [area, setArea] = useState<Partial<Area> | null>(null);
+  const [privilege, setPrivilege] = useState('');
   const [armed, setArmed] = useState(false);
 
   useEffect(() => {
@@ -25,50 +42,113 @@ export function Manage({ s, act }: { s: State; act: Act }) {
   }, [armed]);
 
   const setSetting = (patch: Partial<State['settings']>) => act((x) => ({ ...x, settings: { ...x.settings, ...patch } }));
+  const submitPrivilege = () => {
+    if (!privilege.trim()) return;
+    act((x) => addPrivilege(x, privilege));
+    setPrivilege('');
+  };
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 32 }}>
+    <ScrollView contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 32 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <Text style={st.h1}>Quests</Text>
-      <Text style={st.dim}>Tap a quest to change it. Everything here shapes your daily list.</Text>
+      <Text style={[st.dim, { marginBottom: 4 }]}>Tap a quest to change it. This list is what shows up on Today.</Text>
 
       {s.areas.map((a) => (
-        <Card key={a.id} style={{ gap: 4 }}>
-          <Pressable onPress={() => setArea(a)} accessibilityRole="button" accessibilityLabel={`Edit area ${a.name}`} style={[st.row, { minHeight: 40 }]}>
-            <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: a.color }} />
-            <Text style={[st.body, { fontWeight: '800', flex: 1 }]}>
-              {a.name} <Text style={[st.dim, { fontWeight: '400' }]}>· {a.stat}</Text>
-            </Text>
-            <Text style={st.dim}>Edit</Text>
+        <View key={a.id} style={{ gap: 8, marginTop: 8 }}>
+          <Pressable
+            onPress={() => setArea(a)}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit area ${a.name}`}
+            style={[st.row, { justifyContent: 'space-between', paddingHorizontal: 4, minHeight: 32 }]}
+          >
+            <View style={[st.row, { gap: 8 }]}>
+              <Dot color={a.color} />
+              <Text style={st.h2}>{a.name}</Text>
+              <Text style={st.dim}>{a.stat}</Text>
+            </View>
+            <Label color={C.accent}>Edit</Label>
           </Pressable>
-          {s.quests
-            .filter((q) => q.areaId === a.id && !q.penaltyDay)
-            .map((q) => (
-              <Pressable
-                key={q.id}
-                onPress={() => setQuest(q)}
-                accessibilityRole="button"
-                accessibilityLabel={`Edit quest ${q.title}`}
-                style={({ pressed }) => [st.row, { minHeight: 48, borderTopWidth: 1, borderTopColor: C.line }, pressed && { opacity: 0.6 }]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={st.body}>{q.title}</Text>
-                  <Text style={st.dim}>
-                    {q.target > 1 ? `${q.target} ${q.unit} · ` : ''}
-                    {daysLabel(q.days)}
-                    {q.adaptive ? ' · adapts' : ''}
-                  </Text>
-                </View>
-                <Text style={{ color: C.accent, fontWeight: '700' }}>+{q.xp}</Text>
-              </Pressable>
-            ))}
-          <Btn label="+ Add quest" kind="ghost" onPress={() => setQuest({ areaId: a.id })} style={{ marginTop: 8, minHeight: 44 }} />
-        </Card>
+          <Group>
+            {s.quests
+              .filter((q) => q.areaId === a.id && !q.penaltyDay)
+              .map((q) => (
+                <Pressable
+                  key={q.id}
+                  onPress={() => setQuest(q)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit quest ${q.title}`}
+                  style={({ pressed }) => [st.questRow, pressed && { backgroundColor: C.raised }]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={st.body}>{q.title}</Text>
+                    <Text style={st.dim}>
+                      {q.target > 1 || q.adaptive ? `${q.target} ${q.unit} · ` : ''}
+                      {daysLabel(q.days)}
+                      {q.adaptive ? ' · adapts' : ''}
+                      {q.optional ? ' · bonus' : ''}
+                    </Text>
+                  </View>
+                  <Text style={[st.num, { color: C.accent, fontWeight: '700' }]}>+{q.xp}</Text>
+                  <Text style={{ color: C.dim, fontSize: 20 }}>›</Text>
+                </Pressable>
+              ))}
+            <Pressable
+              onPress={() => setQuest({ areaId: a.id })}
+              accessibilityRole="button"
+              accessibilityLabel={`Add quest to ${a.name}`}
+              style={({ pressed }) => [st.questRow, { minHeight: 48 }, pressed && { backgroundColor: C.raised }]}
+            >
+              <Text style={{ color: a.color, fontSize: 16, fontWeight: '700' }}>+ Add quest</Text>
+            </Pressable>
+          </Group>
+        </View>
       ))}
-      <Btn label="+ New area" kind="ghost" onPress={() => setArea({ color: AREA_COLORS[s.areas.length % AREA_COLORS.length] })} />
+      <Btn label="+ New area" kind="ghost" onPress={() => setArea({ color: AREA_COLORS[s.areas.length % AREA_COLORS.length] })} style={{ marginTop: 8 }} />
 
-      <Text style={[st.h1, { marginTop: 12 }]}>Reminders</Text>
-      <Card style={{ gap: 14 }}>
-        <View style={[st.row, { justifyContent: 'space-between' }]}>
+      <Text style={[st.h1, head]}>Privileges</Text>
+      <Text style={st.dim}>
+        What you lose when you miss a day. One missed day locks the top one for the next day. Each further miss in a row locks one more. One cleared
+        day unlocks all. Using a locked one costs {BREAK_XP} XP.
+      </Text>
+      <Group style={{ marginTop: 4 }}>
+        {s.privileges.map((p, i) => (
+          <View key={p.id} style={st.questRow}>
+            <Text style={[st.num, { color: s.locked.includes(p.id) ? C.danger : C.dim, fontWeight: '800', width: 18 }]}>{i + 1}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={st.body}>{p.title}</Text>
+              {s.locked.includes(p.id) && <Text style={{ color: C.danger, fontSize: 13, fontWeight: '600' }}>Locked today</Text>}
+            </View>
+            {i > 0 && (
+              <Pressable onPress={() => act((x) => movePrivilegeUp(x, p.id))} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Move ${p.title} up`}>
+                <Text style={{ color: C.text, fontSize: 18, paddingHorizontal: 8 }}>↑</Text>
+              </Pressable>
+            )}
+            <Pressable onPress={() => act((x) => deletePrivilege(x, p.id))} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Delete ${p.title}`}>
+              <Text style={{ color: C.dim, fontSize: 22, paddingLeft: 4 }}>×</Text>
+            </Pressable>
+          </View>
+        ))}
+        <View style={[st.row, { gap: 8, padding: 12 }]}>
+          <TextInput
+            value={privilege}
+            onChangeText={setPrivilege}
+            placeholder="Add a privilege, e.g. Gaming"
+            placeholderTextColor={C.dim}
+            selectionColor={C.accent}
+            returnKeyType="done"
+            onSubmitEditing={submitPrivilege}
+            accessibilityLabel="New privilege"
+            style={[st.field, { flex: 1, borderWidth: 0, backgroundColor: C.raised }]}
+          />
+          <Btn label="Add" onPress={submitPrivilege} disabled={!privilege.trim()} style={{ minHeight: 46, paddingHorizontal: 16 }} />
+        </View>
+      </Group>
+
+      <Connections syncWhoop={syncWhoop} />
+
+      <Text style={[st.h1, head]}>Reminders</Text>
+      <Group>
+        <View style={[st.questRow, { justifyContent: 'space-between' }]}>
           <Text style={st.body}>Keep me on track</Text>
           <Switch
             value={s.settings.reminders}
@@ -77,14 +157,14 @@ export function Manage({ s, act }: { s: State; act: Act }) {
             onValueChange={async (on) => setSetting({ askedReminders: true, reminders: on ? await askForReminders() : false })}
           />
         </View>
-        {!s.settings.reminders && s.settings.askedReminders && (
-          <Text style={st.dim}>If the switch will not stay on, allow notifications for LevelUp in the iPhone Settings app.</Text>
-        )}
         <Stepper label="Morning start" value={s.settings.morningHour} min={4} max={12} onChange={(morningHour) => setSetting({ morningHour })} />
         <Stepper label="Evening warning" value={s.settings.eveningHour} min={13} max={23} onChange={(eveningHour) => setSetting({ eveningHour })} />
-      </Card>
+      </Group>
+      {!s.settings.reminders && s.settings.askedReminders && (
+        <Text style={[st.dim, { paddingHorizontal: 4 }]}>If the switch will not stay on, allow notifications for LevelUp in the iPhone Settings app.</Text>
+      )}
 
-      <Text style={[st.h1, { marginTop: 12 }]}>Danger zone</Text>
+      <Text style={[st.h1, head]}>Danger zone</Text>
       <Btn
         label={armed ? 'Tap again to erase everything' : 'Reset all progress'}
         kind="danger"
@@ -97,12 +177,109 @@ export function Manage({ s, act }: { s: State; act: Act }) {
   );
 }
 
+/** Keys for the two outside services. Values go to the iPhone Keychain and are never shown again. */
+function Connections({ syncWhoop }: { syncWhoop: () => Promise<string> }) {
+  const [claudeSaved, setClaudeSaved] = useState(false);
+  const [claude, setClaude] = useState('');
+  const [whoopKeys, setWhoopKeys] = useState(false);
+  const [whoopOn, setWhoopOn] = useState(false);
+  const [id, setId] = useState('');
+  const [secret, setSecretText] = useState('');
+  const [note, setNote] = useState('');
+
+  const refresh = async () => {
+    setClaudeSaved(!!(await getSecret('claude_key')));
+    setWhoopKeys(!!(await getSecret('whoop_id')) && !!(await getSecret('whoop_secret')));
+    setWhoopOn(await whoopConnected());
+  };
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const run = async (fn: () => Promise<string | void>) => {
+    try {
+      setNote((await fn()) || '');
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : 'That did not work. Try again.');
+    }
+    refresh();
+  };
+
+  return (
+    <>
+      <Text style={[st.h1, head]}>Connections</Text>
+      <Text style={st.dim}>Keys are stored in this phone's Keychain. They are not in your save data and never leave the phone except to that service.</Text>
+
+      <Group style={{ marginTop: 4 }}>
+        <View style={{ padding: 14, gap: 10 }}>
+          <Text style={[st.body, { fontWeight: '700' }]}>Claude API key {claudeSaved ? '· saved' : ''}</Text>
+          <Text style={st.dim}>For AI calorie estimates on the Food tab. Create a key at console.anthropic.com. Each estimate costs about a cent.</Text>
+          {claudeSaved ? (
+            <Btn label="Remove key" kind="ghost" onPress={() => run(() => setSecret('claude_key', ''))} />
+          ) : (
+            <View style={[st.row, { gap: 8 }]}>
+              <Field value={claude} onChangeText={setClaude} placeholder="sk-ant-..." secureTextEntry autoCapitalize="none" autoCorrect={false} accessibilityLabel="Claude API key" style={{ flex: 1 }} />
+              <Btn label="Save" disabled={!claude.trim()} onPress={() => run(async () => (await setSecret('claude_key', claude), setClaude('')))} />
+            </View>
+          )}
+        </View>
+
+        <View style={{ padding: 14, gap: 10 }}>
+          <Text style={[st.body, { fontWeight: '700' }]}>WHOOP {whoopOn ? '· connected' : ''}</Text>
+          {whoopOn ? (
+            <>
+              <Text style={st.dim}>Sleep and recovery sync when you open the app. The Sleep quest completes itself.</Text>
+              <View style={[st.row, { gap: 8 }]}>
+                <Btn label="Sync now" style={{ flex: 1 }} onPress={() => run(syncWhoop)} />
+                <Btn label="Disconnect" kind="ghost" onPress={() => run(disconnectWhoop)} />
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={st.dim}>
+                One-time setup: at developer-dashboard.whoop.com create an app with scopes read:sleep, read:recovery and offline, and redirect URL{' '}
+                <Text style={{ color: C.text, fontWeight: '700' }}>{WHOOP_REDIRECT}</Text>. Paste its Client ID and Client Secret here.
+              </Text>
+              {!whoopKeys && (
+                <>
+                  <Field value={id} onChangeText={setId} placeholder="Client ID" autoCapitalize="none" autoCorrect={false} accessibilityLabel="WHOOP client ID" />
+                  <Field value={secret} onChangeText={setSecretText} placeholder="Client Secret" secureTextEntry autoCapitalize="none" autoCorrect={false} accessibilityLabel="WHOOP client secret" />
+                </>
+              )}
+              <View style={[st.row, { gap: 8 }]}>
+                <Btn
+                  label="Connect WHOOP"
+                  style={{ flex: 1 }}
+                  disabled={!whoopKeys && !(id.trim() && secret.trim())}
+                  onPress={() =>
+                    run(async () => {
+                      if (!whoopKeys) {
+                        await setSecret('whoop_id', id);
+                        await setSecret('whoop_secret', secret);
+                        setId('');
+                        setSecretText('');
+                      }
+                      await startWhoopLogin();
+                    })
+                  }
+                />
+                {whoopKeys && <Btn label="Forget keys" kind="ghost" onPress={() => run(async () => (await setSecret('whoop_id', ''), await setSecret('whoop_secret', '')))} />}
+              </View>
+            </>
+          )}
+        </View>
+      </Group>
+      {!!note && <Text style={[st.body, { fontSize: 14, paddingHorizontal: 4 }]}>{note}</Text>}
+    </>
+  );
+}
+
 function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
   const step = (d: number) => onChange(Math.max(min, Math.min(max, value + d)));
   return (
-    <View style={[st.row, { justifyContent: 'space-between' }]}>
+    <View style={[st.questRow, { justifyContent: 'space-between' }]}>
       <Text style={st.body}>{label}</Text>
-      <View style={[st.row, { gap: 8 }]}>
+      <View style={[st.row, { gap: 6 }]}>
         <Chip label="−" on={false} onPress={() => step(-1)} />
         <Text style={[st.body, st.num, { width: 84, textAlign: 'center', fontWeight: '700' }]}>{hourLabel(value)}</Text>
         <Chip label="+" on={false} onPress={() => step(1)} />
@@ -120,6 +297,7 @@ function QuestSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Que
   const [days, setDays] = useState(draft.days ?? ALL_DAYS);
   const [adaptive, setAdaptive] = useState(draft.adaptive ?? false);
   const [tally, setTally] = useState(draft.tally ?? false);
+  const [optional, setOptional] = useState(draft.optional ?? false);
   const n = Math.max(1, Math.round(Number(target) || 1));
   const auto = !!draft.auto;
 
@@ -157,7 +335,7 @@ function QuestSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Que
             accessibilityLabel={DAY_NAMES[i]}
             accessibilityState={{ selected: days.includes(i) }}
             style={[
-              { flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
+              { flex: 1, height: 42, borderRadius: 2, borderWidth: 1, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
               days.includes(i) && { backgroundColor: C.accent, borderColor: C.accent },
             ]}
           >
@@ -186,11 +364,19 @@ function QuestSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Que
         </View>
       )}
 
+      <View style={[st.row, { justifyContent: 'space-between' }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={st.body}>Bonus quest</Text>
+          <Text style={st.dim}>Pays XP, but missing it does not break your streak or lock privileges.</Text>
+        </View>
+        <Switch value={optional} onValueChange={setOptional} accessibilityLabel="Bonus quest" trackColor={{ true: C.accent, false: C.line }} />
+      </View>
+
       <Btn
         label="Save"
         disabled={!title.trim() || days.length === 0}
         onPress={() => {
-          act((x) => saveQuest(x, { ...draft, title, areaId, target: n, unit: unit.trim(), xp, days, adaptive, tally }));
+          act((x) => saveQuest(x, { ...draft, title, areaId, target: n, unit: unit.trim(), xp, days, adaptive, tally, optional }));
           onClose();
         }}
       />
@@ -228,7 +414,7 @@ function AreaSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Part
             accessibilityRole="button"
             accessibilityLabel={`Colour ${c}`}
             accessibilityState={{ selected: c === color }}
-            style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: c, borderWidth: 3, borderColor: c === color ? C.text : 'transparent' }}
+            style={{ width: 40, height: 40, backgroundColor: c, borderWidth: 3, borderColor: c === color ? C.text : 'transparent' }}
           />
         ))}
       </View>
@@ -250,3 +436,5 @@ function AreaSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Part
     </Sheet>
   );
 }
+
+const head = { marginTop: 22 } as const;
