@@ -2,7 +2,7 @@
 
 export type Area = { id: string; name: string; stat: string; color: string };
 
-export type Auto = 'todos' | 'breakfast' | 'lunch' | 'dinner' | 'protein' | 'kcal' | 'sleep';
+export type Auto = 'todos' | 'breakfast' | 'lunch' | 'dinner' | 'protein' | 'kcal' | 'sleep' | 'spend' | 'bed' | 'wake';
 
 export type Quest = {
   id: string;
@@ -29,10 +29,22 @@ export type Profile = { sex: 'm' | 'f'; age: number; heightCm: number; weightKg:
 export type Macros = { kcal: number; protein: number; carbs: number; fat: number };
 export type FoodEntry = Macros & { id: string; day: string; meal: number; name: string };
 export type Favorite = Macros & { name: string };
-export type SleepRecord = { hours: number; performance?: number; recovery?: number; source: 'whoop' | 'manual' };
+// bed and wake are minutes after midnight, phone time. A record is keyed by the day you woke up, so `bed` is the night before.
+export type SleepRecord = { hours: number; performance?: number; recovery?: number; bed?: number; wake?: number; source: 'whoop' | 'manual' };
 export type RecordEntry = { day: string; questId: string; title: string; amount: number; unit: string };
 export type Privilege = { id: string; title: string };
-export type Settings = { reminders: boolean; askedReminders: boolean; morningHour: number; eveningHour: number };
+export type Milestone = { id: string; title: string; xp: number; doneOn?: string };
+export type Expense = { id: string; day: string; amount: number; category: string; note: string };
+export type PlanMeal = Macros & { id: string; day: string; meal: number; name: string; eaten?: boolean };
+export type Grocery = { id: string; name: string; qty: string; got: boolean; planned?: boolean }; // planned: added by the meal planner
+export type Settings = {
+  reminders: boolean;
+  askedReminders: boolean;
+  morningHour: number;
+  eveningHour: number;
+  bedBy: number; // sleep schedule, minutes after midnight
+  wakeBy: number;
+};
 
 export type State = {
   v: 1;
@@ -60,6 +72,11 @@ export type State = {
   locked: string[]; // privilege ids revoked today
   broken: string[]; // locked privileges the user admitted to using today
   missRun: number; // missed days in a row
+  milestones: Milestone[]; // big one-off goals
+  spend: Expense[];
+  money: { budget: number; symbol: string }; // budget is per calendar month, 0 = not set
+  plan: PlanMeal[]; // meals planned for today and the days ahead
+  groceries: Grocery[];
   settings: Settings;
 };
 
@@ -71,6 +88,8 @@ export const MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
 export const ACTIVITY = ['Mostly sitting', 'Lightly active', 'Active', 'Very active'];
 export const CLEAR_BONUS = 50;
 export const BREAK_XP = 50; // XP lost for using a locked privilege
+export const SPEND_CATEGORIES = ['Groceries', 'Eating out', 'Transport', 'Bills', 'Fun', 'Shopping', 'Health', 'Other'];
+const SPEND_QUEST = "Log today's spending";
 
 // ---------- dates ----------
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -175,12 +194,12 @@ export function initial(today: string): State {
       quest('home', '10-minute tidy', 10),
       quest('home', 'Dishes done', 10),
       quest('mind', 'Study or skill work', 20, 30, 'min', { adaptive: true }),
-      quest('money', "Log today's spending", 5, 1, '', { optional: true }),
+      quest('money', SPEND_QUEST, 5, 1, '', { optional: true, auto: 'spend' }),
       quest('money', 'Weekly budget review', 15, 1, '', { optional: true, days: [0] }),
       quest('discipline', 'Sleep 7+ hours', 20, 7, 'hours', { auto: 'sleep' }),
-      quest('discipline', 'Up on time', 15),
+      quest('discipline', 'Up on time', 15, 1, '', { auto: 'wake' }),
       quest('discipline', 'No phone for first 30 min', 15),
-      quest('discipline', 'In bed on time', 15),
+      quest('discipline', 'In bed on time', 15, 1, '', { auto: 'bed' }),
     ],
     todos: [],
     progress: {},
@@ -199,7 +218,12 @@ export function initial(today: string): State {
     locked: [],
     broken: [],
     missRun: 0,
-    settings: { reminders: false, askedReminders: false, morningHour: 8, eveningHour: 20 },
+    milestones: [],
+    spend: [],
+    money: { budget: 0, symbol: '$' },
+    plan: [],
+    groceries: [],
+    settings: { reminders: false, askedReminders: false, morningHour: 8, eveningHour: 20, bedBy: 23 * 60 + 30, wakeBy: 7 * 60 },
   };
 }
 
@@ -208,7 +232,10 @@ export function hydrate(raw: unknown, today: string): State {
   const base = initial(today);
   if (!raw || typeof raw !== 'object' || (raw as State).v !== 1 || !Array.isArray((raw as State).quests)) return base;
   const r = raw as State;
-  return rollover({ ...base, ...r, settings: { ...base.settings, ...r.settings } }, today);
+  // Older saves: wire the default quests that now follow data (spending log, WHOOP bed and wake times).
+  const wire: Record<string, Auto> = { [SPEND_QUEST]: 'spend', 'Up on time': 'wake', 'In bed on time': 'bed' };
+  const quests = r.quests.map((q) => (!q.auto && wire[q.title] ? { ...q, auto: wire[q.title] } : q));
+  return rollover({ ...base, ...r, quests, money: { ...base.money, ...r.money }, settings: { ...base.settings, ...r.settings } }, today);
 }
 
 // ---------- queries ----------
@@ -233,6 +260,18 @@ export function foodTotals(s: State, day = s.day): Macros {
   return t;
 }
 
+export const fmtTime = (m: number) => `${Math.floor(m / 60) % 12 || 12}:${pad(m % 60)} ${m % 1440 < 720 ? 'AM' : 'PM'}`;
+const sinceNoon = (m: number) => (m + 720) % 1440; // so 11:50 PM sorts before 12:20 AM
+
+/** Did last night's sleep keep the schedule? `bed` is the night before `day`. Undefined where there is no time on record. */
+export function onTime(s: State, day = s.day): { bed?: boolean; wake?: boolean } {
+  const r = s.sleep[day];
+  return {
+    bed: r?.bed == null ? undefined : sinceNoon(r.bed) <= sinceNoon(s.settings.bedBy),
+    wake: r?.wake == null ? undefined : r.wake <= s.settings.wakeBy,
+  };
+}
+
 /** Progress that comes from other data. `undefined` means there is no data, so the quest can be ticked by hand. */
 export function autoValue(s: State, q: Quest): number | undefined {
   switch (q.auto) {
@@ -248,6 +287,13 @@ export function autoValue(s: State, q: Quest): number | undefined {
       return Math.round(foodTotals(s).kcal);
     case 'sleep':
       return s.sleep[s.day] ? Math.round(s.sleep[s.day].hours * 10) / 10 : undefined;
+    case 'spend':
+      return s.spend.some((e) => e.day === s.day) ? q.target : undefined;
+    case 'bed':
+    case 'wake': {
+      const ok = onTime(s)[q.auto]; // no bed or wake time recorded: ticked by hand
+      return ok === undefined ? undefined : ok ? q.target : 0;
+    }
     default:
       return undefined;
   }
@@ -508,6 +554,255 @@ export function breakLock(s: State, id: string): State {
   return n;
 }
 
+// ---------- milestones ----------
+// Big one-off goals ("20 push-ups in one set"). Paid once at face value: no streak multiplier.
+export const MILESTONE_XP = [100, 250, 500];
+
+const clamp = (v: unknown, lo: number, hi: number, fallback: number) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+};
+
+export function addMilestone(s: State, title: string, xp: number): State {
+  if (!title.trim()) return s;
+  return { ...s, milestones: [...s.milestones, { id: newId(), title: title.trim(), xp: clamp(xp, 50, 500, 100) }] };
+}
+
+export function toggleMilestone(s: State, id: string): State {
+  const m = s.milestones.find((x) => x.id === id);
+  if (!m) return s;
+  const n = gain(s, '', m.doneOn ? -m.xp : m.xp, 0);
+  n.milestones = s.milestones.map((x) => (x.id === id ? { ...x, doneOn: m.doneOn ? undefined : s.day } : x));
+  return n;
+}
+
+/** Deleting a reached milestone keeps its XP. */
+export const deleteMilestone = (s: State, id: string): State => ({ ...s, milestones: s.milestones.filter((m) => m.id !== id) });
+
+// ---------- the System: changes asked for in plain words ----------
+// The AI writes these commands, the app shows them, the user approves. They are untrusted input:
+// unknown ids are skipped and every number is clamped, so no wording can mint XP or corrupt the save.
+export type Command = {
+  op:
+    | 'quest_add'
+    | 'quest_edit'
+    | 'quest_delete'
+    | 'task_add'
+    | 'task_delete'
+    | 'milestone_add'
+    | 'milestone_delete'
+    | 'privilege_add'
+    | 'privilege_delete'
+    | 'privilege_first'
+    | 'expense_add'
+    | 'budget_set'
+    | 'grocery_add';
+  amount?: number; // money, for expense_add and budget_set
+  category?: string;
+  id?: string;
+  title?: string;
+  areaId?: string;
+  target?: number;
+  unit?: string;
+  xp?: number;
+  days?: number[];
+  adaptive?: boolean;
+  tally?: boolean;
+  optional?: boolean;
+  difficulty?: number;
+};
+
+const DAY3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const daysLabel = (days: number[]) => (days.length === 7 ? 'Every day' : [...days].sort().map((d) => DAY3[d]).join(' '));
+const short = (v: unknown) => String(v ?? '').trim().slice(0, 60);
+const amount = (q: { target: number; unit: string }) => (q.target > 1 ? `${q.target} ${q.unit}`.trim() : 'check-off');
+
+function runCommand(s: State, c: Command): { s: State; label: string } | null {
+  const title = short(c.title);
+  const days = Array.isArray(c.days) ? ALL_DAYS.filter((d) => c.days!.includes(d)) : [];
+  switch (c.op) {
+    case 'quest_add': {
+      if (!title) return null;
+      const q = {
+        title,
+        areaId: (s.areas.find((a) => a.id === c.areaId) ?? s.areas[0]).id,
+        target: clamp(c.target, 1, 100000, 1),
+        unit: short(c.unit),
+        xp: clamp(c.xp, 5, 40, 15),
+        days: days.length ? days : ALL_DAYS,
+        adaptive: !!c.adaptive,
+        tally: !!c.tally,
+        optional: !!c.optional,
+      };
+      const label = `New quest: ${title}${q.target > 1 ? `, ${amount(q)}` : ''} · ${daysLabel(q.days)} · +${q.xp} XP${q.optional ? ' · bonus' : ''}`;
+      return { s: saveQuest(s, q), label };
+    }
+    case 'quest_edit': {
+      const old = s.quests.find((q) => q.id === c.id && !q.penaltyDay);
+      if (!old) return null;
+      const q: Quest = {
+        ...old,
+        title: title || old.title,
+        areaId: old.auto ? old.areaId : s.areas.find((a) => a.id === c.areaId)?.id ?? old.areaId,
+        target: c.target == null ? old.target : clamp(c.target, 1, 100000, old.target),
+        unit: c.unit == null ? old.unit : short(c.unit),
+        xp: c.xp == null ? old.xp : clamp(c.xp, 5, 40, old.xp),
+        days: days.length ? days : old.days,
+        adaptive: c.adaptive ?? old.adaptive,
+        tally: old.auto ? old.tally : c.tally ?? old.tally,
+        optional: c.optional ?? old.optional,
+      };
+      const parts = [
+        q.title !== old.title && `renamed to ${q.title}`,
+        amount(q) !== amount(old) && `${amount(old)} to ${amount(q)}`,
+        q.xp !== old.xp && `+${old.xp} to +${q.xp} XP`,
+        daysLabel(q.days) !== daysLabel(old.days) && daysLabel(q.days),
+        !!q.optional !== !!old.optional && (q.optional ? 'now a bonus quest' : 'now required'),
+        q.target > 1 && q.adaptive !== old.adaptive && (q.adaptive ? 'adapts to you' : 'fixed amount'),
+        q.target > 1 && !!q.tally !== !!old.tally && (q.tally ? 'counted one at a time' : 'done in one go'),
+        q.areaId !== old.areaId && `moved to ${s.areas.find((a) => a.id === q.areaId)?.name}`,
+      ].filter(Boolean);
+      return parts.length ? { s: saveQuest(s, q), label: `Change ${old.title}: ${parts.join(', ')}` } : null;
+    }
+    case 'quest_delete': {
+      const old = s.quests.find((q) => q.id === c.id && !q.penaltyDay && !q.auto); // auto quests are wired to the food log, sleep and tasks
+      return old ? { s: deleteQuest(s, old.id), label: `Remove quest: ${old.title}` } : null;
+    }
+    case 'task_add': {
+      const d = clamp(c.difficulty, 0, 2, 1);
+      return title ? { s: addTodo(s, title, d), label: `New task: ${title} (${EFFORT[d]})` } : null;
+    }
+    case 'task_delete': {
+      const t = s.todos.find((x) => x.id === c.id && !x.doneOn);
+      return t ? { s: deleteTodo(s, t.id), label: `Remove task: ${t.title}` } : null;
+    }
+    case 'milestone_add': {
+      const xp = clamp(c.xp, 50, 500, 100);
+      return title ? { s: addMilestone(s, title, xp), label: `New milestone: ${title} · +${xp} XP` } : null;
+    }
+    case 'milestone_delete': {
+      const m = s.milestones.find((x) => x.id === c.id);
+      return m ? { s: deleteMilestone(s, m.id), label: `Remove milestone: ${m.title}` } : null;
+    }
+    case 'privilege_add':
+      if (!title || s.privileges.some((p) => p.title.toLowerCase() === title.toLowerCase())) return null;
+      return { s: addPrivilege(s, title), label: `New privilege at stake: ${title}` };
+    case 'privilege_delete': {
+      const p = s.privileges.find((x) => x.id === c.id);
+      return p ? { s: deletePrivilege(s, p.id), label: `Remove privilege: ${p.title}` } : null;
+    }
+    case 'privilege_first': {
+      const p = s.privileges.find((x) => x.id === c.id);
+      if (!p || s.privileges[0] === p) return null;
+      return { s: { ...s, privileges: [p, ...s.privileges.filter((x) => x !== p)] }, label: `First to be locked: ${p.title}` };
+    }
+    case 'expense_add': {
+      const amt = cents(c.amount);
+      if (!amt) return null;
+      const n = addExpense(s, amt, String(c.category ?? ''), title);
+      const e = n.spend.at(-1)!;
+      return { s: n, label: `Log spending: ${fmtMoney(s, e.amount)} · ${e.category}${e.note ? ` · ${e.note}` : ''}` };
+    }
+    case 'budget_set': {
+      const amt = cents(c.amount);
+      return amt ? { s: setBudget(s, amt, s.money.symbol), label: `Monthly budget: ${fmtMoney(s, amt)}` } : null;
+    }
+    case 'grocery_add':
+      return title ? { s: addGrocery(s, title, short(c.unit)), label: `Grocery list: ${title}${c.unit ? `, ${short(c.unit)}` : ''}` } : null;
+    default:
+      return null;
+  }
+}
+
+/** Apply a list of commands in order. Used twice: once to preview the labels, once to commit. */
+export function runCommands(s: State, cmds: Command[]): { s: State; labels: string[] } {
+  const labels: string[] = [];
+  for (const c of (Array.isArray(cmds) ? cmds : []).slice(0, 40)) {
+    const r = c && typeof c === 'object' ? runCommand(s, c) : null;
+    if (r) {
+      s = r.s;
+      labels.push(r.label);
+    }
+  }
+  return { s, labels };
+}
+
+// ---------- money ----------
+const cents = (v: unknown) => Math.min(1e7, Math.max(0, Math.round((Number(v) || 0) * 100) / 100));
+export const fmtMoney = (s: State, n: number) => `${n < 0 ? '−' : ''}${s.money.symbol}${Math.abs(n).toFixed(2).replace(/\.00$/, '')}`;
+
+/** An amount of 0 is allowed: it records a no-spend day, which still counts as logged. */
+export function addExpense(s: State, amount: number, category: string, note = ''): State {
+  const cat = SPEND_CATEGORIES.find((c) => c.toLowerCase() === category.trim().toLowerCase()) ?? 'Other';
+  return resync({ ...s, spend: [...s.spend, { id: newId(), day: s.day, amount: cents(amount), category: cat, note: short(note) }] });
+}
+
+export const deleteExpense = (s: State, id: string): State => dropAuto({ ...s, spend: s.spend.filter((e) => e.id !== id) });
+
+export const setBudget = (s: State, budget: number, symbol: string): State => ({
+  ...s,
+  money: { budget: cents(budget), symbol: symbol.trim().slice(0, 3) || '$' },
+});
+
+/** This calendar month: spent, left, and what that leaves per day. `allowance` is today's share before today's spending. */
+export function spendSummary(s: State) {
+  const sum = (rows: Expense[]) => cents(rows.reduce((n, e) => n + e.amount, 0));
+  const rows = s.spend.filter((e) => e.day.slice(0, 7) === s.day.slice(0, 7));
+  const spent = sum(rows);
+  const today = sum(rows.filter((e) => e.day === s.day));
+  const d = parseDay(s.day);
+  const daysLeft = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1; // counts today
+  const budget = s.money.budget;
+  const allowance = budget ? cents((budget - (spent - today)) / daysLeft) : 0;
+  const byCategory = SPEND_CATEGORIES.map((category) => ({ category, amount: sum(rows.filter((e) => e.category === category)) }))
+    .filter((x) => x.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
+  return { spent, today, budget, left: Math.round((budget - spent) * 100) / 100, daysLeft, allowance, byCategory };
+}
+
+// ---------- meal plan and groceries ----------
+/** Replace the plan from today on, and the grocery items the last plan added. Items typed by hand stay. */
+export function setPlan(
+  s: State,
+  meals: (Partial<Macros> & { name: string; dayOffset: number; meal: number })[],
+  groceries: { name: string; qty?: string }[],
+): State {
+  const plan = meals
+    .filter((m) => short(m.name))
+    .slice(0, 60)
+    .map((m) => ({
+      id: newId(),
+      day: addDays(s.day, clamp(m.dayOffset, 0, 13, 0)),
+      meal: clamp(m.meal, 0, 3, 3),
+      name: short(m.name),
+      kcal: whole(m.kcal),
+      protein: whole(m.protein),
+      carbs: whole(m.carbs),
+      fat: whole(m.fat),
+    }));
+  const list = groceries
+    .filter((g) => short(g.name))
+    .slice(0, 80)
+    .map((g) => ({ id: newId(), name: short(g.name), qty: short(g.qty).slice(0, 24), got: false, planned: true }));
+  return { ...s, plan, groceries: [...s.groceries.filter((g) => !g.planned), ...list] };
+}
+
+/** "Ate it": the planned meal goes into today's food log with its numbers. */
+export function eatPlanned(s: State, id: string): State {
+  const p = s.plan.find((x) => x.id === id && !x.eaten);
+  if (!p) return s;
+  return addFood({ ...s, plan: s.plan.map((x) => (x.id === id ? { ...x, eaten: true } : x)) }, p.meal, [p]);
+}
+
+export const deletePlanned = (s: State, id: string): State => ({ ...s, plan: s.plan.filter((p) => p.id !== id) });
+
+export function addGrocery(s: State, name: string, qty = ''): State {
+  if (!short(name)) return s;
+  return { ...s, groceries: [...s.groceries, { id: newId(), name: short(name), qty: short(qty).slice(0, 24), got: false }] };
+}
+export const toggleGrocery = (s: State, id: string): State => ({ ...s, groceries: s.groceries.map((g) => (g.id === id ? { ...g, got: !g.got } : g)) });
+export const clearGot = (s: State): State => ({ ...s, groceries: s.groceries.filter((g) => !g.got) });
+
 // ---------- day rollover ----------
 // A full week of hits raises the target 10%. Two misses in a row lower it 10%.
 // ponytail: capped at 3x and floored at half of the target the user set; editing the target re-bases it.
@@ -559,6 +854,8 @@ function closeDay(s: State): State {
     dayXp: 0,
     records: [...s.records, ...kept].slice(-4000),
     food: s.food.filter((f) => f.day >= keepFrom),
+    spend: s.spend.filter((e) => e.day >= keepFrom),
+    plan: s.plan.filter((p) => p.day >= next),
     sleep: Object.fromEntries(Object.entries(s.sleep).filter(([d]) => d >= keepFrom)),
     missRun,
     locked: s.privileges.slice(0, missRun).map((p) => p.id),

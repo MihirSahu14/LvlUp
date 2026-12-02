@@ -1,7 +1,26 @@
-import { Pressable, ScrollView, Text, View } from 'react-native';
-import { RANKS, State, addDays, coreFor, deleteLog, grade, isDone, levelFor, nextRank, parseDay, rankFor } from './game';
+import { useState } from 'react';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  MILESTONE_XP,
+  RANKS,
+  State,
+  addDays,
+  addMilestone,
+  coreFor,
+  deleteLog,
+  deleteMilestone,
+  fmtTime,
+  grade,
+  isDone,
+  levelFor,
+  nextRank,
+  onTime,
+  parseDay,
+  rankFor,
+  toggleMilestone,
+} from './game';
 import { Act } from './store';
-import { Bar, C, Dot, F, Frame, GRADE_COLOR, Gauge, Group, Heading, Label, RankBadge, st } from './ui';
+import { Bar, Btn, C, Check, Chip, Dot, F, Frame, GRADE_COLOR, Gauge, Group, Heading, Label, RankBadge, buzz, st } from './ui';
 
 const DAY_LETTER = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
@@ -22,6 +41,8 @@ export function Status({ s, act }: { s: State; act: Act }) {
 
   const sleep = s.sleep[s.day];
   const sleepTarget = s.quests.find((q) => q.auto === 'sleep')?.target ?? 7;
+  const kept = onTime(s);
+  const nights = week.map((d) => onTime(s, d)).filter((o) => o.bed !== undefined);
 
   // Anything measured in an amount (reps, minutes, grams) gets a history row.
   const tracked = s.quests
@@ -35,7 +56,7 @@ export function Status({ s, act }: { s: State; act: Act }) {
     .filter((t) => t.best > 0);
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 32 }}>
+    <ScrollView contentContainerStyle={{ padding: 16, gap: 16, paddingBottom: 32 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       {/* Character sheet */}
       <Frame color={rank.color} style={{ alignItems: 'center', paddingVertical: 26, gap: 2 }}>
         <RankBadge rank={rank.rank} color={rank.color} size={128} />
@@ -79,6 +100,8 @@ export function Status({ s, act }: { s: State; act: Act }) {
         </View>
       </Group>
 
+      <Milestones s={s} act={act} />
+
       <View style={sec}>
         <Heading>Attributes</Heading>
         <Group>
@@ -110,6 +133,12 @@ export function Status({ s, act }: { s: State; act: Act }) {
                 </Text>
                 <Label>{sleep.source === 'whoop' ? 'WHOOP' : 'Your entry'}</Label>
               </View>
+              {sleep.bed != null && sleep.wake != null && (
+                <View style={{ flexDirection: 'row', gap: 12 }}>
+                  <Clock label="In bed" at={sleep.bed} target={s.settings.bedBy} ok={kept.bed} />
+                  <Clock label="Up" at={sleep.wake} target={s.settings.wakeBy} ok={kept.wake} />
+                </View>
+              )}
               {sleep.performance != null && <Metric label="Sleep performance" value={sleep.performance} />}
               {sleep.recovery != null && <Metric label="Recovery" value={sleep.recovery} />}
             </View>
@@ -123,6 +152,11 @@ export function Status({ s, act }: { s: State; act: Act }) {
             color="#9480CC"
             goal={sleepTarget}
           />
+          {nights.length > 0 && (
+            <Text style={[st.dim, st.num, { marginTop: 12 }]}>
+              On schedule {nights.filter((o) => o.bed && o.wake).length} of the last {nights.length} tracked nights. Targets are in the Quests tab.
+            </Text>
+          )}
         </View>
       </View>
 
@@ -225,6 +259,76 @@ function Cell({ label, value, unit, divider }: { label: string; value: string; u
   );
 }
 
+/** Big one-off goals. Tick one when it is reached; it pays its XP once. */
+function Milestones({ s, act }: { s: State; act: Act }) {
+  const [title, setTitle] = useState('');
+  const [xp, setXp] = useState(MILESTONE_XP[0]);
+  const add = () => {
+    act((x) => addMilestone(x, title, xp));
+    setTitle('');
+  };
+  return (
+    <View style={sec}>
+      <Heading right={<Text style={[st.dim, st.num, { fontWeight: '700' }]}>{s.milestones.filter((m) => m.doneOn).length} / {s.milestones.length}</Text>}>
+        Milestones
+      </Heading>
+      <Group>
+        {s.milestones.map((m) => (
+          <Pressable
+            key={m.id}
+            onPress={() => (buzz(true), act((x) => toggleMilestone(x, m.id)))}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: !!m.doneOn }}
+            accessibilityLabel={m.title}
+            style={({ pressed }) => [st.questRow, pressed && { backgroundColor: C.raised }]}
+          >
+            <Check done={!!m.doneOn} color={C.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={[st.body, !!m.doneOn && { color: C.dim }]}>{m.title}</Text>
+              {!!m.doneOn && <Text style={st.dim}>Reached {m.doneOn}</Text>}
+            </View>
+            <Text style={[st.num, { color: m.doneOn ? C.dim : C.accent, fontWeight: '700' }]}>+{m.xp}</Text>
+            <Pressable onPress={() => act((x) => deleteMilestone(x, m.id))} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Delete ${m.title}`}>
+              <Text style={{ color: C.dim, fontSize: 22, paddingLeft: 4 }}>×</Text>
+            </Pressable>
+          </Pressable>
+        ))}
+        <View style={{ padding: 12, gap: 10 }}>
+          <TextInput
+            value={title}
+            onChangeText={setTitle}
+            placeholder="A big goal, e.g. 20 push-ups in one set"
+            placeholderTextColor={C.dim}
+            selectionColor={C.accent}
+            returnKeyType="done"
+            onSubmitEditing={add}
+            accessibilityLabel="New milestone"
+            style={[st.field, { borderWidth: 0, backgroundColor: C.raised }]}
+          />
+          <View style={[st.row, { gap: 8 }]}>
+            {MILESTONE_XP.map((v) => (
+              <Chip key={v} label={`+${v}`} on={xp === v} onPress={() => setXp(v)} />
+            ))}
+            <View style={{ flex: 1 }} />
+            <Btn label="Add" onPress={add} disabled={!title.trim()} style={{ minHeight: 40, paddingHorizontal: 16 }} />
+          </View>
+        </View>
+      </Group>
+    </View>
+  );
+}
+
+function Clock({ label, at, target, ok }: { label: string; at: number; target: number; ok?: boolean }) {
+  return (
+    <View style={{ flex: 1, gap: 2 }}>
+      <Text style={[st.display, st.num, { fontSize: 20, color: ok ? C.text : C.danger }]}>{fmtTime(at)}</Text>
+      <Label>
+        {label} · target {fmtTime(target)}
+      </Label>
+    </View>
+  );
+}
+
 function Metric({ label, value }: { label: string; value: number }) {
   const color = value >= 67 ? '#5FA883' : value >= 34 ? C.accent : C.danger;
   return (
@@ -239,7 +343,7 @@ function Metric({ label, value }: { label: string; value: number }) {
 }
 
 /** Seven small bars. Height is relative to the goal, capped at full height. */
-function MiniBars({ values, labels, color, goal, style }: { values: number[]; labels?: string[]; color: string; goal: number; style?: object }) {
+export function MiniBars({ values, labels, color, goal, style }: { values: number[]; labels?: string[]; color: string; goal: number; style?: object }) {
   const H = 34;
   return (
     <View style={[{ flexDirection: 'row', gap: 4, alignItems: 'flex-end' }, style]}>

@@ -7,9 +7,11 @@ import {
   Quest,
   State,
   addPrivilege,
+  daysLabel,
   deleteArea,
   deletePrivilege,
   deleteQuest,
+  fmtTime,
   initial,
   movePrivilegeUp,
   saveArea,
@@ -19,13 +21,12 @@ import { askForReminders } from './notify';
 import { getSecret, setSecret } from './secrets';
 import { WHOOP_REDIRECT, disconnectWhoop, startWhoopLogin, whoopConnected } from './whoop';
 import { Act } from './store';
+import { SystemBox } from './System';
 import { AREA_COLORS, Btn, C, Chip, Dot, Field, Group, Label, Sheet, st } from './ui';
 
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const hourLabel = (h: number) => `${h % 12 || 12}:00 ${h < 12 ? 'AM' : 'PM'}`;
-const daysLabel = (days: number[]) =>
-  days.length === 7 ? 'Every day' : [...days].sort().map((d) => DAY_NAMES[d].slice(0, 3)).join(' ');
 
 type QuestDraft = Partial<Quest> & { areaId: string };
 
@@ -50,7 +51,9 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 32 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-      <Text style={st.h1}>Quests</Text>
+      <SystemBox s={s} act={act} />
+
+      <Text style={[st.h1, { marginTop: 12 }]}>Quests</Text>
       <Text style={[st.dim, { marginBottom: 4 }]}>Tap a quest to change it. This list is what shows up on Today.</Text>
 
       {s.areas.map((a) => (
@@ -145,6 +148,16 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
       </Group>
 
       <Connections syncWhoop={syncWhoop} />
+
+      <Text style={[st.h1, head]}>Sleep schedule</Text>
+      <Text style={st.dim}>
+        With WHOOP connected, “In bed on time” and “Up on time” are judged against these from your real sleep and wake times. Without WHOOP you tick them
+        yourself.
+      </Text>
+      <Group style={{ marginTop: 4 }}>
+        <Stepper label="In bed by" value={s.settings.bedBy} step={15} wrap={1440} fmt={fmtTime} onChange={(bedBy) => setSetting({ bedBy })} />
+        <Stepper label="Up by" value={s.settings.wakeBy} step={15} wrap={1440} fmt={fmtTime} onChange={(wakeBy) => setSetting({ wakeBy })} />
+      </Group>
 
       <Text style={[st.h1, head]}>Reminders</Text>
       <Group>
@@ -274,15 +287,34 @@ function Connections({ syncWhoop }: { syncWhoop: () => Promise<string> }) {
   );
 }
 
-function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
-  const step = (d: number) => onChange(Math.max(min, Math.min(max, value + d)));
+/** A − value + row. Either clamped to min..max, or wrapping round (`wrap`: 1440 for a time of day). */
+function Stepper({
+  label,
+  value,
+  min = 0,
+  max = 0,
+  step = 1,
+  wrap,
+  fmt = hourLabel,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  wrap?: number;
+  fmt?: (v: number) => string;
+  onChange: (v: number) => void;
+}) {
+  const move = (d: number) => onChange(wrap ? (value + d * step + wrap) % wrap : Math.max(min, Math.min(max, value + d * step)));
   return (
     <View style={[st.questRow, { justifyContent: 'space-between' }]}>
       <Text style={st.body}>{label}</Text>
       <View style={[st.row, { gap: 6 }]}>
-        <Chip label="−" on={false} onPress={() => step(-1)} />
-        <Text style={[st.body, st.num, { width: 84, textAlign: 'center', fontWeight: '700' }]}>{hourLabel(value)}</Text>
-        <Chip label="+" on={false} onPress={() => step(1)} />
+        <Chip label="−" on={false} onPress={() => move(-1)} />
+        <Text style={[st.body, st.num, { width: 84, textAlign: 'center', fontWeight: '700' }]}>{fmt(value)}</Text>
+        <Chip label="+" on={false} onPress={() => move(1)} />
       </View>
     </View>
   );

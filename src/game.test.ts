@@ -418,3 +418,117 @@ test('rollover drops food and sleep older than 90 days', () => {
   assert.equal(s.food.length, 0);
   assert.deepEqual(s.sleep, {});
 });
+
+test('milestones pay once at face value, undo takes it back, deleting keeps the XP', () => {
+  let s = g.addMilestone(fresh(), '20 push-ups in one set', 9999);
+  const m = s.milestones[0];
+  assert.equal(m.xp, 500); // clamped
+  s = g.toggleMilestone(s, m.id);
+  assert.equal(s.xp, 500);
+  assert.equal(s.milestones[0].doneOn, D);
+  s = g.toggleMilestone(s, m.id);
+  assert.equal(s.xp, 0);
+  s = g.deleteMilestone(g.toggleMilestone(s, m.id), m.id);
+  assert.deepEqual([s.xp, s.milestones.length], [500, 0]);
+});
+
+test('System commands: add, edit and delete are checked and clamped', () => {
+  const s0 = fresh();
+  const push = byTitle(s0, 'Push-ups');
+  const { s, labels } = g.runCommands(s0, [
+    { op: 'quest_add', title: 'Lunges', areaId: 'nope', target: 20, unit: 'reps', xp: 9999, days: [1, 3, 5, 9] },
+    { op: 'quest_edit', id: push.id, target: 25 },
+    { op: 'quest_edit', id: 'missing', target: 5 },
+    { op: 'quest_delete', id: byTitle(s0, 'Protein').id }, // auto quests cannot be deleted
+    { op: 'quest_delete', id: byTitle(s0, 'Shower').id },
+    { op: 'task_add', title: 'Call the bank', difficulty: 7 },
+    { op: 'milestone_add', title: 'Run 5 km', xp: 250 },
+    { op: 'privilege_add', title: 'Video games' }, // already there
+    { op: 'privilege_first', id: s0.privileges[2].id },
+    { op: 'expense_add', amount: 12.5, category: 'eating out', title: 'lunch' },
+    { op: 'budget_set', amount: 900 },
+    { op: 'grocery_add', title: 'Eggs', unit: '12' },
+    { op: 'nonsense' } as unknown as g.Command,
+  ]);
+  assert.equal(labels.length, 9);
+  const lunges = byTitle(s, 'Lunges');
+  assert.deepEqual([lunges.xp, lunges.areaId, lunges.days, lunges.target], [40, s0.areas[0].id, [1, 3, 5], 20]);
+  assert.deepEqual([byTitle(s, 'Push-ups').target, byTitle(s, 'Push-ups').xp], [25, 15]);
+  assert.ok(byTitle(s, 'Protein') && !byTitle(s, 'Shower'));
+  assert.equal(s.todos[0].difficulty, 2);
+  assert.equal(s.milestones[0].xp, 250);
+  assert.equal(s.privileges.length, 4);
+  assert.equal(s.privileges[0].title, 'Streaming and YouTube');
+  assert.deepEqual([s.spend[0].amount, s.spend[0].category, s.money.budget, s.groceries[0].qty], [12.5, 'Eating out', 900, '12']);
+  assert.equal(s.xp, 5); // nothing paid except the spending quest that the logged expense completed
+  assert.equal(s0.quests.length, N); // input state untouched
+  assert.deepEqual(g.runCommands(s0, 'junk' as unknown as g.Command[]).labels, []);
+});
+
+test('money: month totals, daily allowance and the spending quest', () => {
+  let s = g.setBudget(fresh(), 310, ''); // December: 31 days, so 10 a day
+  assert.equal(s.money.symbol, '$');
+  assert.equal(g.spendSummary(s).allowance, 10);
+  s = g.addExpense(s, 4, 'Groceries', 'milk');
+  s = g.addExpense(s, 2.5, 'bogus');
+  const q = byTitle(s, "Log today's spending");
+  assert.ok(g.isDone(s, q));
+  let m = g.spendSummary(s);
+  assert.deepEqual([m.spent, m.today, m.left, m.allowance, m.daysLeft], [6.5, 6.5, 303.5, 10, 31]);
+  assert.deepEqual(m.byCategory.map((c) => c.category), ['Groceries', 'Other']);
+  s = g.rollover(s, g.addDays(D, 1));
+  m = g.spendSummary(s);
+  assert.deepEqual([m.today, m.spent, m.allowance], [0, 6.5, 10.12]); // 303.5 over the 30 days left
+  s = g.addExpense(s, 0, 'Other', 'No spending'); // a no-spend day still counts as logged
+  assert.ok(g.isDone(s, q));
+  s = g.deleteExpense(s, s.spend.at(-1)!.id);
+  assert.ok(!g.isDone(s, q));
+  assert.equal(g.spendSummary(g.rollover(s, '2027-01-02')).spent, 0); // new month
+});
+
+test('old saves gain the new fields and the spending quest is wired up', () => {
+  const old = JSON.parse(JSON.stringify(fresh()));
+  for (const k of ['milestones', 'spend', 'money', 'plan', 'groceries']) delete old[k];
+  old.quests.find((q: g.Quest) => q.title === "Log today's spending").auto = undefined;
+  const s = g.hydrate(old, D);
+  assert.deepEqual([s.milestones, s.spend, s.plan, s.groceries, s.money.symbol], [[], [], [], [], '$']);
+  assert.equal(byTitle(s, "Log today's spending").auto, 'spend');
+});
+
+test('meal plan: replaces itself, feeds the food log, keeps hand-typed groceries', () => {
+  let s = g.addGrocery(fresh(), 'Soap');
+  const meals = [
+    { dayOffset: 0, meal: 0, name: 'Oats and eggs', kcal: 520, protein: 32 },
+    { dayOffset: 1, meal: 2, name: 'Chicken and rice', kcal: 700, protein: 55 },
+    { dayOffset: 99, meal: 9, name: '' },
+  ];
+  s = g.setPlan(s, meals, [{ name: 'Oats', qty: '1 kg' }, { name: 'Eggs' }]);
+  s = g.setPlan(s, meals, [{ name: 'Oats', qty: '1 kg' }]); // planning again does not pile up
+  assert.deepEqual(s.groceries.map((x) => x.name), ['Soap', 'Oats']);
+  assert.deepEqual(s.plan.map((p) => p.day), [D, g.addDays(D, 1)]);
+  s = g.eatPlanned(s, s.plan[0].id);
+  s = g.eatPlanned(s, s.plan[0].id); // second tap does nothing
+  assert.deepEqual([s.food.length, g.foodTotals(s).kcal, s.plan[0].eaten], [1, 520, true]);
+  assert.ok(g.isDone(s, byTitle(s, 'Breakfast')));
+  s = g.clearGot(g.toggleGrocery(s, s.groceries[0].id));
+  assert.deepEqual(s.groceries.map((x) => x.name), ['Oats']);
+  s = g.rollover(s, g.addDays(D, 1));
+  assert.deepEqual(s.plan.map((p) => p.name), ['Chicken and rice']);
+});
+
+test('sleep schedule: bed and wake times decide their quests, midnight is handled, no times means tick by hand', () => {
+  let s = fresh(); // in bed by 11:30 PM, up by 7:00 AM
+  const bed = byTitle(s, 'In bed on time');
+  const wake = byTitle(s, 'Up on time');
+  assert.deepEqual(g.onTime(s), { bed: undefined, wake: undefined });
+  assert.ok(g.isDone(g.tapQuest(s, wake.id), wake)); // no data: by hand
+  s = g.setSleep(s, D, { hours: 7.5, bed: 23 * 60 + 10, wake: 6 * 60 + 50, source: 'whoop' });
+  assert.ok(g.isDone(s, bed) && g.isDone(s, wake));
+  s = g.setSleep(s, D, { hours: 6, bed: 40, wake: 7 * 60 + 20, source: 'whoop' }); // 12:40 AM, 7:20 AM
+  assert.deepEqual(g.onTime(s), { bed: false, wake: false });
+  assert.ok(!g.isDone(s, bed) && !g.isDone(s, wake));
+  assert.equal(g.tapQuest(s, wake.id), s); // WHOOP says late: cannot be ticked anyway
+  s = { ...s, settings: { ...s.settings, bedBy: 60 } }; // target 1:00 AM
+  assert.equal(g.onTime(s).bed, true);
+  assert.deepEqual([g.fmtTime(0), g.fmtTime(23 * 60 + 30), g.fmtTime(7 * 60 + 5)], ['12:00 AM', '11:30 PM', '7:05 AM']);
+});

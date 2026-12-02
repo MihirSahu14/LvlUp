@@ -16,6 +16,7 @@ import {
   breakLock,
   deleteTodo,
   dismissSuggestion,
+  fmtTime,
   grade,
   isDone,
   isStepper,
@@ -309,22 +310,17 @@ function QuestRow({ s, q, color, onPress, onMore }: { s: State; q: Quest; color:
   const fromData = !!q.auto && autoValue(s, q) !== undefined; // filled in from tasks, the food log or sleep data
   const quantity = q.target > 1 && !q.auto && !q.penaltyDay; // push-ups, minutes, pages: can log sets and nudge the target
   const showCount = q.target > 1 && (isStepper(q) || fromData || cur > 0);
-  const hint =
-    q.auto === 'todos'
-      ? 'fills as you finish tasks below'
-      : q.auto === 'sleep'
-        ? fromData
-          ? s.sleep[s.day]?.source === 'whoop'
-            ? 'from WHOOP'
-            : 'from your entry'
-          : 'tap if you slept enough'
-        : fromData
-          ? 'from your food log'
-          : isStepper(q) && !done
-            ? 'tap to add 1'
-            : q.adaptive
-              ? 'adapts'
-              : '';
+  const hint = (() => {
+    const sleep = s.sleep[s.day];
+    if (q.auto === 'todos') return 'fills as you finish tasks below';
+    if (q.auto === 'sleep') return !fromData ? 'tap if you slept enough' : sleep?.source === 'whoop' ? 'from WHOOP' : 'from your entry';
+    if (q.auto === 'bed') return fromData ? `in bed ${fmtTime(sleep!.bed!)} last night, target ${fmtTime(s.settings.bedBy)}` : 'last night, tap if you were';
+    if (q.auto === 'wake') return fromData ? `up ${fmtTime(sleep!.wake!)}, target ${fmtTime(s.settings.wakeBy)}` : `by ${fmtTime(s.settings.wakeBy)}`;
+    if (q.auto === 'spend') return fromData ? 'from your spending log' : 'log it on the Money tab';
+    if (fromData) return 'from your food log';
+    if (isStepper(q) && !done) return 'tap to add 1';
+    return q.adaptive ? 'adapts' : '';
+  })();
   const amount = q.target > 1 ? `${showCount ? `${cur}/` : ''}${q.target} ${q.unit}` : '';
   const sub = [amount, hint, q.optional ? 'bonus' : ''].filter(Boolean).join('  ·  ');
   return (

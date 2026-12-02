@@ -5,13 +5,14 @@ import { Cinzel_700Bold, Cinzel_900Black, useFonts } from '@expo-google-fonts/ci
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Food } from './src/Food';
 import { Manage } from './src/Manage';
+import { Money } from './src/Money';
 import { Status } from './src/Status';
 import { Today } from './src/Today';
 import { LevelUp, useGame } from './src/store';
 import { C, F, RankBadge, st } from './src/ui';
 import { finishWhoopLogin, isWhoopRedirect } from './src/whoop';
 
-const TABS = ['Today', 'Food', 'Status', 'Quests'] as const;
+const TABS = ['Today', 'Food', 'Money', 'Status', 'Quests'] as const;
 type Tab = (typeof TABS)[number];
 
 export default function App() {
@@ -75,6 +76,7 @@ function Shell() {
       <View style={{ flex: 1 }}>
         {tab === 'Today' && <Today s={state} act={act} />}
         {tab === 'Food' && <Food s={state} act={act} />}
+        {tab === 'Money' && <Money s={state} act={act} />}
         {tab === 'Status' && <Status s={state} act={act} />}
         {tab === 'Quests' && <Manage s={state} act={act} syncWhoop={syncWhoop} />}
       </View>
@@ -100,7 +102,7 @@ function Shell() {
               style={{ flex: 1, height: 58, alignItems: 'center', justifyContent: 'center', gap: 6 }}
             >
               <TabIcon tab={t} color={on ? C.accent : C.dim} />
-              <Text style={{ fontFamily: F.display, color: on ? C.accent : C.dim, fontSize: 10, letterSpacing: 1.6 }}>{t.toUpperCase()}</Text>
+              <Text style={{ fontFamily: F.display, color: on ? C.accent : C.dim, fontSize: 9.5, letterSpacing: 1.2 }}>{t.toUpperCase()}</Text>
             </Pressable>
           );
         })}
@@ -125,6 +127,14 @@ function TabIcon({ tab, color }: { tab: Tab; color: string }) {
     return (
       <View style={{ width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: color, alignItems: 'center', justifyContent: 'center' }}>
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+      </View>
+    );
+  if (tab === 'Money')
+    return (
+      <View style={{ height: 20, justifyContent: 'center', gap: 2 }}>
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={{ width: 18, height: 5, borderRadius: 2.5, borderWidth: 1.5, borderColor: color }} />
+        ))}
       </View>
     );
   if (tab === 'Status')

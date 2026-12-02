@@ -81,10 +81,14 @@ async function load(): Promise<Record<string, SleepRecord>> {
   for (const sl of sleeps.filter((x) => !x.nap && x.score_state === 'SCORED' && x.score?.stage_summary).reverse()) {
     const st = sl.score.stage_summary;
     const asleepMs = (st.total_light_sleep_time_milli ?? 0) + (st.total_slow_wave_sleep_time_milli ?? 0) + (st.total_rem_sleep_time_milli ?? 0);
-    out[dayKey(new Date(sl.end))] = {
+    const [start, end] = [new Date(sl.start), new Date(sl.end)];
+    out[dayKey(end)] = {
       hours: Math.round((asleepMs / 3_600_000) * 10) / 10,
       performance: sl.score.sleep_performance_percentage,
       recovery: recoveryBySleep.get(sl.id),
+      // ponytail: phone time zone, not the zone the sleep happened in. Use sl.timezone_offset if travel makes these wrong.
+      bed: start.getHours() * 60 + start.getMinutes(),
+      wake: end.getHours() * 60 + end.getMinutes(),
       source: 'whoop',
     };
   }
