@@ -25,7 +25,7 @@ export async function syncReminders(s: State, now = new Date()) {
     if (!s.settings.reminders || !(await N.getPermissionsAsync()).granted) return;
 
     await N.scheduleNotificationAsync({
-      content: { title: 'Daily quests are ready', body: 'Open LevelUp and clear the first one.' },
+      content: { title: 'Daily quests are ready', body: 'Open LvlUp and clear the first one.' },
       trigger: { type: N.SchedulableTriggerInputTypes.DAILY, hour: s.settings.morningHour, minute: 0 },
     });
 

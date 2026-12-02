@@ -1,6 +1,6 @@
 name: Build iPhone app
 
-# Builds an unsigned LevelUp.ipa on a cloud Mac.
+# Builds an unsigned LvlUp .ipa (the file keeps the name LevelUp.ipa) on a cloud Mac.
 # Download it from the run's Artifacts section, then install it with AltStore or Sideloadly.
 on:
   workflow_dispatch:

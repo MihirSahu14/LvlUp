@@ -156,7 +156,7 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
           'Add the app as a privilege, named like the app, e.g. Instagram.',
           'Shortcuts > Automation > + > App. Pick the app, tick Is Opened, choose Run Immediately.',
           'Add action Format Date: Current Date, format Custom, yyyy-MM-dd.',
-          'Add action Get File from Folder: On My iPhone > LevelUp, path locks.txt.',
+          'Add action Get File from Folder: On My iPhone > LvlUp, path locks.txt.',
           'Add action Get Text from Input.',
           'Add action If: Text, does not contain, then the Formatted Date variable followed by the code below.',
           'Inside the If, add Open URLs with the link below.',
@@ -178,7 +178,7 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
             </Text>
           </View>
         ))}
-        <Text style={st.dim}>Open LevelUp once after installing so the LevelUp folder appears in the Files app.</Text>
+        <Text style={st.dim}>Open LvlUp once after installing so the LvlUp folder appears in the Files app.</Text>
       </Sheet>
 
       <Connections syncWhoop={syncWhoop} />
@@ -208,7 +208,7 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
         <Stepper label="Evening warning" value={s.settings.eveningHour} min={13} max={23} onChange={(eveningHour) => setSetting({ eveningHour })} />
       </Group>
       {!s.settings.reminders && s.settings.askedReminders && (
-        <Text style={[st.dim, { paddingHorizontal: 4 }]}>If the switch will not stay on, allow notifications for LevelUp in the iPhone Settings app.</Text>
+        <Text style={[st.dim, { paddingHorizontal: 4 }]}>If the switch will not stay on, allow notifications for LvlUp in the iPhone Settings app.</Text>
       )}
 
       <Text style={[st.h1, head]}>Danger zone</Text>

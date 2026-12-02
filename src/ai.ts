@@ -150,7 +150,7 @@ const SYSTEM_SCHEMA = obj(
   ['reply', 'commands'],
 );
 
-const SYSTEM_PROMPT = `You are the System inside LevelUp, a private life-leveling app used by one person to rebuild their routine. They tell you in plain words, often dictated, how they want their setup changed. You turn that into commands. The app shows your commands to them and nothing changes until they approve.
+const SYSTEM_PROMPT = `You are the System inside LvlUp, a private life-leveling app used by one person to rebuild their routine. They tell you in plain words, often dictated, how they want their setup changed. You turn that into commands. The app shows your commands to them and nothing changes until they approve.
 
 How the app works:
 - Quests repeat on chosen weekdays. All required quests must be done to clear a day. A missed day breaks the streak and locks privileges, in list order, as punishment.

@@ -599,7 +599,7 @@ export function movePrivilegeUp(s: State, id: string): State {
   return { ...s, privileges };
 }
 
-// ---------- phone lock: a Shortcuts automation sends a locked app's opener back to LevelUp ----------
+// ---------- phone lock: a Shortcuts automation sends a locked app's opener back to LvlUp ----------
 export const GATE_XP = 10; // XP lost each time a locked app is opened
 export const GATE_MAX = 5; // only the first tries of a day are fined, so a stuck automation cannot drain everything
 export const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]/g, '');

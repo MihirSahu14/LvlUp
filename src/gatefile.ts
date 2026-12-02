@@ -3,7 +3,7 @@ import { File, Paths } from 'expo-file-system';
 
 /**
  * Writes locks.txt into the app's Documents folder. app.json opens that folder to the Files app
- * (On My iPhone > LevelUp), which is where the Shortcuts automation reads it from.
+ * (On My iPhone > LvlUp), which is where the Shortcuts automation reads it from.
  */
 export function writeGateFile(text: string) {
   if (Platform.OS === 'web') return;
