@@ -1,4 +1,6 @@
-# LvlUp
+<p align="center"><img src="assets/icon.png" width="128" alt="LvlUp logo: a pixel-art hunter portrait"></p>
+
+<h1 align="center">LvlUp</h1>
 
 Your life as a game. Habits are quests, quests pay XP, XP raises your level and rank. Miss a day and you lose a privilege, such as Instagram, until you clear a full day again.
 
