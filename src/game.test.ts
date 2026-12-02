@@ -532,3 +532,38 @@ test('sleep schedule: bed and wake times decide their quests, midnight is handle
   assert.equal(g.onTime(s).bed, true);
   assert.deepEqual([g.fmtTime(0), g.fmtTime(23 * 60 + 30), g.fmtTime(7 * 60 + 5)], ['12:00 AM', '11:30 PM', '7:05 AM']);
 });
+
+test('insights: pace, days to the next level and rank, best and worst weekday', () => {
+  let s = fresh();
+  assert.deepEqual([g.insights(s).days, g.insights(s).levelIn, g.insights(s).weak], [0, undefined, undefined]);
+  // 14 closed days ending yesterday: 50 XP a day, then 100 XP a day. Sundays are only half done.
+  const history = Array.from({ length: 14 }, (_, i) => {
+    const day = g.addDays(D, i - 14);
+    return { day, done: g.parseDay(day).getDay() === 0 ? 2 : 4, total: 4, xp: i < 7 ? 50 : 100 };
+  });
+  s = { ...s, history, xp: 60, stats: { ...s.stats, [s.areas[0].id]: 30 } };
+  const i = g.insights(s);
+  assert.deepEqual([i.days, i.pace, i.change, i.toLevel, i.levelIn], [14, 100, 100, 40, 1]);
+  assert.deepEqual([i.rank?.rank, i.toRank, i.rankIn], ['D', 1812, 19]); // 40 + levels 2 to 9
+  assert.deepEqual([i.cleared, i.of, i.bestDay?.name, i.worstDay?.name, i.worstDay?.rate], [6, 7, 'Monday', 'Sunday', 0.5]);
+  assert.deepEqual([i.strong?.stat, i.strong?.value, i.weak?.value], [s.areas[0].stat, 30, 0]);
+});
+
+test('tavern: a drink counts toward calories, never ticks a meal quest, and is summed by night and week', () => {
+  let s = fresh();
+  const beer = g.DRINK_MENU[0];
+  s = g.addFood(s, g.DRINKS, [beer]);
+  s = g.rollover(s, g.addDays(D, 1));
+  s = g.addDrinks(s, [{ ...beer, count: 2 }, g.DRINK_MENU[2], { name: 'Old fashioned', kcal: 180, carbs: 4 }]);
+  assert.equal(g.foodTotals(s).kcal, 150 + 150 + 125 + 180);
+  for (const t of ['Breakfast', 'Lunch', 'Dinner']) assert.ok(!g.isDone(s, byTitle(s, t)));
+  const d = g.drinkSummary(s);
+  assert.deepEqual([d.today, d.kcal, d.weekTotal, d.weekKcal, d.dryDays], [4, 605, 5, 755, 5]);
+  assert.deepEqual(d.week.slice(-2), [1, 4]);
+  assert.deepEqual(d.rows.map((r) => [r.name, r.n, r.kcal]), [['Beer', 2, 300], ['Wine', 1, 125], ['Old fashioned', 1, 180]]);
+  assert.deepEqual(d.usual, { name: 'Beer', n: 3 });
+  assert.deepEqual(d.yours, [{ name: 'Old fashioned', kcal: 180, carbs: 4 }]); // typed once, one tap next time
+  assert.equal(g.addDrinks(s, [{ name: 'Espresso martini', kcal: 99999, count: 500 }]).food.length, s.food.length + 20); // AI output is clamped
+  s = g.deleteFood(s, d.rows[0].lastId); // the minus button takes one beer off
+  assert.deepEqual([g.drinkSummary(s).today, g.drinkSummary(s).rows[0].n], [3, 1]);
+});

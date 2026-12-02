@@ -85,6 +85,16 @@ export const TODO_XP = [15, 30, 60];
 export const LOG_XP = [10, 20, 40];
 export const EFFORT = ['Easy', 'Medium', 'Hard'];
 export const MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
+export const DRINKS = 4; // FoodEntry.meal for a drink: counts toward calories, lives in the Tavern, never ticks a meal quest
+// ponytail: typical servings (a 355 ml beer, a 150 ml glass of wine, a 44 ml shot); anything else is typed in with its own calories
+export const DRINK_MENU = [
+  { name: 'Beer', kcal: 150, carbs: 13 },
+  { name: 'Light beer', kcal: 100, carbs: 6 },
+  { name: 'Wine', kcal: 125, carbs: 4 },
+  { name: 'Shot', kcal: 100, carbs: 0 },
+  { name: 'Cocktail', kcal: 200, carbs: 15 },
+  { name: 'Seltzer', kcal: 100, carbs: 2 },
+];
 export const ACTIVITY = ['Mostly sitting', 'Lightly active', 'Active', 'Very active'];
 export const CLEAR_BONUS = 50;
 export const BREAK_XP = 50; // XP lost for using a locked privilege
@@ -280,7 +290,7 @@ export function autoValue(s: State, q: Quest): number | undefined {
     case 'breakfast':
     case 'lunch':
     case 'dinner':
-      return s.food.some((f) => f.day === s.day && MEALS[f.meal].toLowerCase() === q.auto) ? q.target : undefined;
+      return s.food.some((f) => f.day === s.day && MEALS[f.meal]?.toLowerCase() === q.auto) ? q.target : undefined;
     case 'protein':
       return Math.round(foodTotals(s).protein);
     case 'kcal':
@@ -492,6 +502,51 @@ export function addFood(s: State, meal: number, items: (Partial<Macros> & { name
     .filter((i) => i.name.trim())
     .map((i) => ({ id: newId(), day: s.day, meal, name: i.name.trim(), kcal: whole(i.kcal), protein: whole(i.protein), carbs: whole(i.carbs), fat: whole(i.fat) }));
   return entries.length ? resync({ ...s, food: [...s.food, ...entries] }) : s;
+}
+
+/** Log drinks. Each one becomes its own food entry, so "3 beers" is three rows of one beer. Also takes what the AI estimated, so it is clamped. */
+export function addDrinks(s: State, items: { name: string; kcal: number; carbs?: number; count?: number }[]): State {
+  return addFood(
+    s,
+    DRINKS,
+    items.flatMap((i) => Array.from({ length: clamp(i.count, 1, 20, 1) }, () => ({ name: short(i.name), kcal: Math.min(whole(i.kcal), 2000), carbs: Math.min(whole(i.carbs), 300) }))),
+  );
+}
+
+/** The Tavern: every drink is one food entry, so one tap is one drink. */
+export function drinkSummary(s: State) {
+  const all = s.food.filter((f) => f.meal === DRINKS);
+  const today = all.filter((f) => f.day === s.day);
+  const days = Array.from({ length: 7 }, (_, i) => addDays(s.day, i - 6));
+  const week = days.map((d) => all.filter((f) => f.day === d).length);
+  const rows = [...new Set(today.map((f) => f.name))].map((name) => {
+    const same = today.filter((f) => f.name === name);
+    return { name, n: same.length, kcal: same.reduce((n, f) => n + f.kcal, 0), lastId: same[same.length - 1].id };
+  });
+  const since = addDays(s.day, -29);
+  const counts: Record<string, number> = {};
+  for (const f of all) if (f.day >= since) counts[f.name] = (counts[f.name] ?? 0) + 1;
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  // Drinks typed in before become one-tap buttons: most logged first, with the numbers they were last logged with.
+  const menu = new Set(DRINK_MENU.map((m) => m.name));
+  const typed = all.filter((f) => !menu.has(f.name));
+  const yours = [...new Set(typed.map((f) => f.name))]
+    .map((name) => ({ name, n: typed.filter((f) => f.name === name).length, last: typed.filter((f) => f.name === name).pop()! }))
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 6)
+    .map(({ name, last }) => ({ name, kcal: last.kcal, carbs: last.carbs }));
+  return {
+    yours,
+    days,
+    week, // drinks on each of the last 7 days, today last
+    today: today.length,
+    kcal: today.reduce((n, f) => n + f.kcal, 0),
+    rows, // today's drinks grouped by name
+    weekTotal: week.reduce((n, v) => n + v, 0),
+    weekKcal: all.filter((f) => f.day >= days[0]).reduce((n, f) => n + f.kcal, 0),
+    dryDays: week.filter((n) => n === 0).length,
+    usual: top ? { name: top[0], n: top[1] } : undefined, // most logged in the last 30 days
+  };
 }
 
 // When the data behind an automatic quest is removed, its tick goes with it.
@@ -802,6 +857,50 @@ export function addGrocery(s: State, name: string, qty = ''): State {
 }
 export const toggleGrocery = (s: State, id: string): State => ({ ...s, groceries: s.groceries.map((g) => (g.id === id ? { ...g, got: !g.got } : g)) });
 export const clearGot = (s: State): State => ({ ...s, groceries: s.groceries.filter((g) => !g.got) });
+
+// ---------- level insights ----------
+const DAY_NAME = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** What the closed days say about levelling. Today is left out: it is not finished yet. */
+export function insights(s: State) {
+  const past = s.history.filter((h) => h.total > 0);
+  const last = past.slice(-7);
+  const avg = (rows: DayRecord[]) => (rows.length ? Math.round(rows.reduce((n, h) => n + h.xp, 0) / rows.length) : 0);
+  const pace = avg(last);
+  const before = avg(past.slice(-14, -7));
+  const lv = levelFor(s.xp);
+  const toLevel = lv.need - lv.into;
+  const rank = nextRank(lv.level);
+  let toRank = toLevel;
+  for (let l = lv.level + 1; rank && l < rank.min; l++) toRank += xpNeed(l);
+  const eta = (xp: number) => (pace > 0 ? Math.ceil(xp / pace) : undefined);
+  // ponytail: a weekday needs 2 samples to count, so best and worst stay empty for the first two weeks
+  const weekdays = DAY_NAME.map((name, d) => {
+    const rows = past.filter((h) => parseDay(h.day).getDay() === d);
+    return { name, n: rows.length, rate: rows.reduce((n, h) => n + h.done, 0) / (rows.reduce((n, h) => n + h.total, 0) || 1) };
+  })
+    .filter((w) => w.n >= 2)
+    .sort((a, b) => b.rate - a.rate);
+  const worst = weekdays[weekdays.length - 1];
+  const uneven = weekdays.length > 1 && weekdays[0].rate > worst.rate;
+  const areas = s.areas.map((a) => ({ stat: a.stat, name: a.name, value: s.stats[a.id] ?? 0 })).sort((a, b) => b.value - a.value);
+  const last_ = areas[areas.length - 1];
+  return {
+    days: past.length,
+    pace, // XP a day over the last 7 closed days
+    change: before > 0 ? Math.round(((pace - before) / before) * 100) : undefined, // percent, against the 7 days before those
+    toLevel,
+    levelIn: eta(toLevel), // days at this pace
+    rank,
+    toRank,
+    rankIn: rank ? eta(toRank) : undefined,
+    cleared: last.filter((h) => h.done === h.total).length,
+    of: last.length,
+    bestDay: uneven ? weekdays[0] : undefined,
+    worstDay: uneven ? worst : undefined,
+    strong: areas[0] as (typeof areas)[number] | undefined,
+    weak: areas.length > 1 && areas[0].value > last_.value ? last_ : undefined,
+  };
+}
 
 // ---------- day rollover ----------
 // A full week of hits raises the target 10%. Two misses in a row lower it 10%.

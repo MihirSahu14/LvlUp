@@ -11,6 +11,7 @@ import {
   deleteMilestone,
   fmtTime,
   grade,
+  insights,
   isDone,
   levelFor,
   nextRank,
@@ -99,6 +100,8 @@ export function Status({ s, act }: { s: State; act: Act }) {
           <Cell label="Total XP" value={s.xp.toLocaleString('en-US')} divider />
         </View>
       </Group>
+
+      <Insights s={s} />
 
       <Milestones s={s} act={act} />
 
@@ -255,6 +258,40 @@ function Cell({ label, value, unit, divider }: { label: string; value: string; u
         {unit ? <Text style={{ fontFamily: 'System', color: C.dim, fontSize: 12, fontWeight: '600' }}> {unit}</Text> : null}
       </Text>
       <Label>{label}</Label>
+    </View>
+  );
+}
+
+/** What the closed days say about levelling: pace, when the next level and rank land, strong and weak spots. */
+function Insights({ s }: { s: State }) {
+  const i = insights(s);
+  const days = (n: number) => (n === 1 ? 'about 1 day' : `about ${n} days`);
+  const pct = (r: number) => `${Math.round(r * 100)}%`;
+  const rows: [string, string][] = [];
+  if (i.days) {
+    const trend = i.change === undefined ? '' : i.change >= 0 ? `, up ${i.change}% on the week before` : `, down ${-i.change}% on the week before`;
+    rows.push(['Pace', `${i.pace} XP a day over the last ${i.of} ${i.of === 1 ? 'day' : 'days'}${trend}.`]);
+    rows.push(['Next level', i.levelIn ? `${i.toLevel} XP away: ${days(i.levelIn)} at this pace.` : `${i.toLevel} XP away. Clear a day to get an estimate.`]);
+    if (i.rank && i.rankIn) rows.push([`Rank ${i.rank.rank}`, `${i.toRank.toLocaleString('en-US')} XP away: ${days(i.rankIn)} at this pace.`]);
+    const spread = i.bestDay && i.worstDay ? ` Strongest on ${i.bestDay.name}s (${pct(i.bestDay.rate)}), weakest on ${i.worstDay.name}s (${pct(i.worstDay.rate)}).` : '';
+    rows.push(['Cleared', `${i.cleared} of the last ${i.of} ${i.of === 1 ? 'day' : 'days'}.${spread}`]);
+  }
+  if (i.strong && i.weak) rows.push(['Attributes', `${i.strong.stat} leads at ${i.strong.value}. ${i.weak.stat} is furthest behind at ${i.weak.value}: finish one ${i.weak.name} quest a day to close it.`]);
+  return (
+    <View style={sec}>
+      <Heading>Insights</Heading>
+      {rows.length === 0 ? (
+        <Text style={[st.dim, { paddingHorizontal: 4 }]}>Insights appear after your first full day: your XP pace, and when the next level and rank land.</Text>
+      ) : (
+        <Group>
+          {rows.map(([label, text]) => (
+            <View key={label} style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 5 }}>
+              <Label>{label}</Label>
+              <Text style={[st.body, st.num]}>{text}</Text>
+            </View>
+          ))}
+        </Group>
+      )}
     </View>
   );
 }

@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 
 import { ACTIVITY, MEALS, Profile, State, addFood, deleteFood, foodTotals, saveProfile, targetsFor, toggleFavorite } from './game';
 import { FoodItem, estimateMeal } from './ai';
 import { MealPlan } from './Plan';
+import { Tavern } from './Tavern';
 import { getSecret } from './secrets';
 import { Act } from './store';
 import { Banner, Btn, C, Chip, Field, Gauge, Group, Heading, Label, Sheet, buzz, st } from './ui';
@@ -192,6 +193,8 @@ export function Food({ s, act }: { s: State; act: Act }) {
         );
       })}
       {today.length === 0 && !draft && <Text style={[st.dim, { paddingHorizontal: 4 }]}>Nothing logged today. Logging a meal also ticks its quest on the Today tab.</Text>}
+
+      <Tavern s={s} act={act} />
 
       <MealPlan s={s} act={act} />
 

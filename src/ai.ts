@@ -70,6 +70,40 @@ export async function estimateMeal(text: string, apiKey: string): Promise<FoodIt
   return items;
 }
 
+// ---------- drink estimate ----------
+export type DrinkItem = { name: string; count: number; kcal: number; carbs: number };
+
+const DRINK_SCHEMA = obj(
+  {
+    items: {
+      type: 'array',
+      items: obj(
+        {
+          name: { ...str, description: 'The drink, short, without the count, e.g. "Whiskey sour", "Whiskey and Coke"' },
+          count: { ...int, description: 'how many of this drink they had' },
+          kcal: { ...int, description: 'calories in ONE of them' },
+          carbs: { ...int, description: 'grams of carbohydrate in ONE of them' },
+        },
+        ['name', 'count', 'kcal', 'carbs'],
+      ),
+    },
+  },
+  ['items'],
+);
+
+const DRINK_SYSTEM =
+  'You estimate calories for a drinks log. The user names what they drank in their own words, e.g. "2 whiskey sours and an espresso martini". ' +
+  'Return one item per different drink: how many they had, and the calories and carbs in ONE typical bar serving of it, mixers included. ' +
+  'Name each drink the way a menu would, capitalised, without the count, so the same drink always gets the same name. ' +
+  'Give your single best estimate as whole numbers. If the text names no drink at all, return an empty list.';
+
+/** Free text in ("whiskey with coke, 2 espresso martinis"), drinks with a count and per-drink calories out. */
+export async function estimateDrinks(text: string, apiKey: string): Promise<DrinkItem[]> {
+  const items: DrinkItem[] = (await ask(apiKey, DRINK_SYSTEM, text, DRINK_SCHEMA, 'low')).items ?? [];
+  if (!items.length) throw new Error('No drink found in that text. Try again, e.g. "whiskey sour" or "2 espresso martinis".');
+  return items;
+}
+
 // ---------- the System: plain words in, proposed changes out ----------
 const OPS: Command['op'][] = [
   'quest_add',
