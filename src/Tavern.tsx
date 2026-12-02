@@ -76,7 +76,7 @@ export function Tavern({ s, act }: { s: State; act: Act }) {
               returnKeyType="done"
               onSubmitEditing={() => text.trim() && !busy && order()}
               accessibilityLabel="What you drank"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 0 }}
             />
             <Field value={kcal} onChangeText={setKcal} placeholder="kcal" keyboardType="number-pad" accessibilityLabel="Calories, optional" style={{ width: 68, textAlign: 'center' }} />
             <Btn label={busy ? '…' : 'Add'} onPress={order} disabled={busy || !text.trim()} style={{ minHeight: 46, paddingHorizontal: 16 }} />
