@@ -567,3 +567,18 @@ test('tavern: a drink counts toward calories, never ticks a meal quest, and is s
   s = g.deleteFood(s, d.rows[0].lastId); // the minus button takes one beer off
   assert.deepEqual([g.drinkSummary(s).today, g.drinkSummary(s).rows[0].n], [3, 1]);
 });
+
+test('phone lock: the gate file lists only the apps that are free today, and opening a locked one is counted and fined', () => {
+  let s = g.addPrivilege(g.addPrivilege(fresh(), 'Instagram'), 'Whats App');
+  s = { ...s, privileges: [...s.privileges.slice(-2), ...s.privileges.slice(0, -2)] }; // Instagram is first to be locked
+  assert.ok(g.gateFile(s).includes(`${D}:instagram\n`) && g.gateFile(s).includes(`${D}:whatsapp\n`));
+  assert.equal(g.gateAttempt(s, 'instagram'), s); // not locked: nothing happens
+  const day2 = g.addDays(D, 1);
+  s = { ...g.rollover(s, day2), xp: 100 }; // a missed day locks the first privilege
+  assert.ok(!g.gateFile(s).includes('instagram') && g.gateFile(s).includes(`${day2}:whatsapp\n`));
+  assert.ok(!g.gateFile(s).includes(`${D}:`)); // yesterday's lines are gone, so a stale file opens nothing
+  for (let i = 0; i < 7; i++) s = g.gateAttempt(s, 'Instagram');
+  assert.deepEqual([s.attempts[g.gateTarget(s, 'INSTAGRAM')!.id], s.xp], [7, 50]); // 10 XP for each of the first 5 tries
+  assert.equal(g.gateAttempt(s, 'tiktok'), s); // no such privilege
+  assert.deepEqual(g.rollover(s, g.addDays(D, 2)).attempts, {});
+});

@@ -14,6 +14,7 @@ import {
   fmtTime,
   initial,
   movePrivilegeUp,
+  slug,
   saveArea,
   saveQuest,
 } from './game';
@@ -34,6 +35,7 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
   const [quest, setQuest] = useState<QuestDraft | null>(null);
   const [area, setArea] = useState<Partial<Area> | null>(null);
   const [privilege, setPrivilege] = useState('');
+  const [guide, setGuide] = useState(false);
   const [armed, setArmed] = useState(false);
 
   useEffect(() => {
@@ -146,6 +148,38 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
           <Btn label="Add" onPress={submitPrivilege} disabled={!privilege.trim()} style={{ minHeight: 46, paddingHorizontal: 16 }} />
         </View>
       </Group>
+
+      <Btn label="Lock apps on this phone" kind="ghost" onPress={() => setGuide(true)} style={{ marginTop: 8 }} />
+      <Sheet visible={guide} onClose={() => setGuide(false)} title="Phone lock">
+        <Text style={st.dim}>iPhone sends you back here when you open an app whose privilege is locked. Each try costs XP. Set it up once per app in the Shortcuts app.</Text>
+        {[
+          'Add the app as a privilege, named like the app, e.g. Instagram.',
+          'Shortcuts > Automation > + > App. Pick the app, tick Is Opened, choose Run Immediately.',
+          'Add action Format Date: Current Date, format Custom, yyyy-MM-dd.',
+          'Add action Get File from Folder: On My iPhone > LevelUp, path locks.txt.',
+          'Add action Get Text from Input.',
+          'Add action If: Text, does not contain, then the Formatted Date variable followed by the code below.',
+          'Inside the If, add Open URLs with the link below.',
+        ].map((line, i) => (
+          <Text key={i} style={st.body}>
+            <Text style={{ color: C.accent, fontWeight: '800' }}>{i + 1}.  </Text>
+            {line}
+          </Text>
+        ))}
+        <Label>Codes and links</Label>
+        {s.privileges.map((p) => (
+          <View key={p.id} style={{ gap: 2 }}>
+            <Text style={[st.body, { fontWeight: '700' }]}>{p.title}</Text>
+            <Text selectable style={st.dim}>
+              Code  :{slug(p.title)}
+            </Text>
+            <Text selectable style={st.dim}>
+              Link  levelup://gate?app={slug(p.title)}
+            </Text>
+          </View>
+        ))}
+        <Text style={st.dim}>Open LevelUp once after installing so the LevelUp folder appears in the Files app.</Text>
+      </Sheet>
 
       <Connections syncWhoop={syncWhoop} />
 

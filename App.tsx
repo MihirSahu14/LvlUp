@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Cinzel_700Bold, Cinzel_900Black, useFonts } from '@expo-google-fonts/cinzel';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Food } from './src/Food';
+import { GATE_MAX, GATE_XP, State, dayKey, gateAttempt, gateFile, gateTarget, slug } from './src/game';
+import { writeGateFile } from './src/gatefile';
 import { Manage } from './src/Manage';
 import { Money } from './src/Money';
 import { Status } from './src/Status';
 import { Today } from './src/Today';
 import { LevelUp, useGame } from './src/store';
-import { C, F, RankBadge, st } from './src/ui';
+import { Btn, C, F, Label, RankBadge, st } from './src/ui';
 import { finishWhoopLogin, isWhoopRedirect } from './src/whoop';
 
 const TABS = ['Today', 'Food', 'Money', 'Status', 'Quests'] as const;
@@ -32,10 +34,14 @@ function Shell() {
   const { state, act, problem, levelUp, clearLevelUp, syncWhoop, gain } = useGame();
   const [tab, setTab] = useState<Tab>('Today');
   const [notice, setNotice] = useState('');
+  const [gateHit, setGateHit] = useState<{ app: string; key: number } | null>(null);
 
   // WHOOP sends the user back to levelup://whoop?code=... after they approve access.
   useEffect(() => {
     const handle = (url?: string | null) => {
+      // A Shortcuts automation opens levelup://gate?app=instagram when a gated app is opened.
+      const gate = url && /\/gate\?(?:.*&)?app=([^&#]+)/.exec(url);
+      if (gate) return setGateHit({ app: decodeURIComponent(gate[1]), key: Date.now() });
       if (!url || !isWhoopRedirect(url)) return;
       finishWhoopLogin(url)
         .then(syncWhoop)
@@ -46,6 +52,18 @@ function Shell() {
     const sub = Linking.addEventListener('url', (e) => handle(e.url));
     return () => sub.remove();
   }, [syncWhoop]);
+
+  // Count the attempt once the save is loaded (the link can arrive before it).
+  const ready = !!state;
+  useEffect(() => {
+    if (gateHit && ready) act((x) => gateAttempt(x, gateHit.app));
+  }, [gateHit, ready, act]);
+
+  // Keep the file the automation reads in step with today's locks.
+  const lockFile = state ? gateFile(state) : null;
+  useEffect(() => {
+    if (lockFile !== null) writeGateFile(lockFile);
+  }, [lockFile]);
 
   if (!state) {
     return (
@@ -109,6 +127,7 @@ function Shell() {
       </View>
       {gain && !levelUp && <XpFloat key={gain.key} amount={gain.amount} bottom={insets.bottom + 84} />}
       {levelUp && <LevelUpOverlay info={levelUp} onClose={clearLevelUp} />}
+      {gateHit && <Gate key={gateHit.key} s={state} app={gateHit.app} onClose={() => (setGateHit(null), setTab('Today'))} />}
     </View>
   );
 }
@@ -150,6 +169,46 @@ function TabIcon({ tab, color }: { tab: Tab; color: string }) {
       {[20, 20, 12].map((w, i) => (
         <View key={i} style={{ width: w, height: 2.5, borderRadius: 1.5, backgroundColor: color }} />
       ))}
+    </View>
+  );
+}
+
+/** Where the Shortcuts automation lands: the lock screen for a locked app, or straight back to the app when it is free. */
+function Gate({ s, app, onClose }: { s: State; app: string; onClose: () => void }) {
+  const p = gateTarget(s, app);
+  const current = s.day === dayKey(new Date()); // wait for the midnight rollover before deciding anything
+  const locked = !!p && s.locked.includes(p.id);
+  const [stuck, setStuck] = useState(false);
+  const free = current && !!p && !locked;
+  useEffect(() => {
+    if (!free) return;
+    writeGateFile(gateFile(s)); // today's line must be on disk before going back, or the automation bounces again
+    if (Platform.OS === 'web') return setStuck(true);
+    Linking.openURL(`${slug(app)}://`).then(onClose, () => setStuck(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [free]);
+  if (!current || (free && !stuck)) return null;
+
+  const tries = p ? s.attempts[p.id] ?? 0 : 0;
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(5,6,9,0.98)', alignItems: 'center', justifyContent: 'center', padding: 32, gap: 14 }]}>
+      {locked ? (
+        <>
+          <Label color={C.danger} style={{ letterSpacing: 6, fontSize: 13 }}>
+            Locked
+          </Label>
+          <Text style={{ fontFamily: F.black, color: C.text, fontSize: 40, textAlign: 'center', textTransform: 'uppercase' }}>{p!.title}</Text>
+          <Text style={[st.body, { textAlign: 'center' }]}>You missed a day, so this is off limits today. Clear every quest today and it opens again tomorrow.</Text>
+          <Text style={[st.num, { color: C.danger, fontWeight: '700', textAlign: 'center' }]}>
+            Attempt {tries} today{tries <= GATE_MAX ? `  ·  −${GATE_XP} XP` : '  ·  no more XP taken today'}
+          </Text>
+        </>
+      ) : (
+        <Text style={[st.body, { textAlign: 'center' }]}>
+          {p ? `${p.title} is not locked today. Switch back to it.` : `Nothing here is named “${app}”. Add it on the Quests tab under Privileges, spelled the same way.`}
+        </Text>
+      )}
+      <Btn label={locked ? 'Back to my quests' : 'Close'} onPress={onClose} style={{ alignSelf: 'stretch', marginTop: 10 }} />
     </View>
   );
 }

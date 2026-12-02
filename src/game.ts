@@ -71,6 +71,7 @@ export type State = {
   privileges: Privilege[]; // ordered: the first one is the first to be locked
   locked: string[]; // privilege ids revoked today
   broken: string[]; // locked privileges the user admitted to using today
+  attempts: Record<string, number>; // privilege id -> times its locked app was opened today
   missRun: number; // missed days in a row
   milestones: Milestone[]; // big one-off goals
   spend: Expense[];
@@ -227,6 +228,7 @@ export function initial(today: string): State {
     privileges: ['Video games', 'Social media', 'Streaming and YouTube', 'Takeout and junk food'].map((title) => ({ id: newId(), title })),
     locked: [],
     broken: [],
+    attempts: {},
     missRun: 0,
     milestones: [],
     spend: [],
@@ -597,6 +599,27 @@ export function movePrivilegeUp(s: State, id: string): State {
   return { ...s, privileges };
 }
 
+// ---------- phone lock: a Shortcuts automation sends a locked app's opener back to LevelUp ----------
+export const GATE_XP = 10; // XP lost each time a locked app is opened
+export const GATE_MAX = 5; // only the first tries of a day are fined, so a stuck automation cannot drain everything
+export const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]/g, '');
+export const gateTarget = (s: State, app: string) => s.privileges.find((p) => slug(p.title) === slug(app));
+
+/** The text the automation reads: one "day:app" line per privilege that is free today. No line means locked, so an old file locks everything. */
+// ponytail: the automation matches with "contains", so one privilege name must not be the start of another (insta, instagram)
+export const gateFile = (s: State) => s.privileges.filter((p) => !s.locked.includes(p.id)).map((p) => `${s.day}:${slug(p.title)}\n`).join('');
+
+/** A locked app was opened and the automation sent the user here: count it and take the fine. */
+export function gateAttempt(s: State, app: string): State {
+  const p = gateTarget(s, app);
+  if (!p || !s.locked.includes(p.id)) return s;
+  const tries = (s.attempts[p.id] ?? 0) + 1;
+  const n = gain(s, '', tries <= GATE_MAX ? -Math.min(GATE_XP, s.xp) : 0, 0);
+  n.dayXp = s.dayXp; // a fine is not negative progress for today's earnings
+  n.attempts = { ...s.attempts, [p.id]: tries };
+  return n;
+}
+
 /** The user admits to using a locked privilege: pay the fine. */
 export function breakLock(s: State, id: string): State {
   const p = s.privileges.find((x) => x.id === id);
@@ -959,6 +982,7 @@ function closeDay(s: State): State {
     missRun,
     locked: s.privileges.slice(0, missRun).map((p) => p.id),
     broken: [],
+    attempts: {},
     todos: s.todos.filter((t) => !t.doneOn),
     history: [...s.history, { day, done, total, xp: s.dayXp }].slice(-120),
   };
