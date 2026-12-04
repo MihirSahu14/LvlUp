@@ -29,8 +29,16 @@
     "backgroundColor": "#0D0E12",
     "plugins": [
       "expo-secure-store",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "LvlUp uses the camera when you photograph a meal or a bill to log it.",
+          "photosPermission": "LvlUp reads the meal or bill photo you choose to log it.",
+          "microphonePermission": false
+        }
+      ]
     ],
-    "scheme": "levelup"
+    "scheme": ["levelup", "com.levelup.quest"]
   }
 }

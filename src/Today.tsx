@@ -4,10 +4,12 @@ import {
   BREAK_XP,
   CLEAR_BONUS,
   EFFORT,
+  HITS_TO_GROW,
   LOG_XP,
   Quest,
   State,
   TODO_XP,
+  Todo,
   addDays,
   addTodo,
   adjustTarget,
@@ -16,25 +18,36 @@ import {
   breakLock,
   deleteTodo,
   dismissSuggestion,
+  dueLabel,
   fmtTime,
   grade,
+  growStep,
   isDone,
   isStepper,
   levelFor,
   lockedPrivileges,
   logActivity,
   logAmount,
+  openTodos,
   parseDay,
+  passMark,
+  passed,
   questsFor,
   rankFor,
   saveQuest,
   setProgress,
+  splitTodo,
   streakMult,
+  studyToday,
   suggestion,
   tapQuest,
+  todaysTodos,
   toggleTodo,
 } from './game';
+import { splitTask } from './ai';
+import { MailBox } from './Mail';
 import { askForReminders } from './notify';
+import { getSecret } from './secrets';
 import { Act } from './store';
 import { Banner, Btn, C, Check, Chip, Dot, F, Field, Frame, GRADE_COLOR, Gauge, Group, Heading, Label, Pips, RankBadge, Sheet, buzz, st } from './ui';
 
@@ -45,6 +58,9 @@ export function Today({ s, act }: { s: State; act: Act }) {
   const [logOpen, setLogOpen] = useState(false);
   const [todo, setTodo] = useState('');
   const [diff, setDiff] = useState(0);
+  const [due, setDue] = useState<number | null>(null); // days from today, null = no date
+  const [splitting, setSplitting] = useState<string | null>(null);
+  const [taskError, setTaskError] = useState('');
   const [adjust, setAdjust] = useState<string | null>(null);
 
   const d = parseDay(s.day);
@@ -54,6 +70,8 @@ export function Today({ s, act }: { s: State; act: Act }) {
   const core = quests.filter((q) => !q.optional); // bonus quests do not count towards clearing the day
   const done = core.filter((q) => isDone(s, q)).length;
   const clear = core.length > 0 && done === core.length;
+  const need = passMark(core.length); // enough to keep the streak; all of them pays the bonus on top
+  const safe = passed(done, core.length);
   const mult = streakMult(s.streak);
   const dayGrade = grade(done, core.length); // live grade for today so far
   const yesterday = s.history.at(-1)?.day === addDays(s.day, -1) ? s.history.at(-1) : undefined;
@@ -66,8 +84,24 @@ export function Today({ s, act }: { s: State; act: Act }) {
 
   const submitTodo = () => {
     if (!todo.trim()) return;
-    act((x) => addTodo(x, todo, diff));
+    act((x) => addTodo(x, todo, diff, due === null ? undefined : addDays(x.day, due)));
     setTodo('');
+    setDue(null);
+  };
+
+  // A vague task ("sort out taxes") is swapped for the steps Claude finds in it.
+  const split = async (t: Todo) => {
+    setTaskError('');
+    setSplitting(t.id);
+    try {
+      const steps = await splitTask(t.title, await getSecret('claude_key'));
+      buzz(true);
+      act((x) => splitTodo(x, t.id, steps));
+    } catch (e) {
+      setTaskError(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+    } finally {
+      setSplitting(null);
+    }
   };
 
   return (
@@ -130,11 +164,13 @@ export function Today({ s, act }: { s: State; act: Act }) {
           <Text style={st.dim}>
             {clear
               ? `Bonus +${s.bonus} XP paid. Your streak grows at midnight.`
-              : core.length
-                ? `Clear all ${core.length} for +${Math.round(CLEAR_BONUS * mult)} XP and to keep your streak.${
-                    stake.length ? ` Miss it and you lose: ${stake.map((p) => p.title).join(', ')}.` : ''
-                  }`
-                : 'No quests scheduled today. Add some in the Quests tab.'}
+              : safe
+                ? `Streak is safe: ${need} of ${core.length} is enough. Clear all ${core.length} for +${Math.round(CLEAR_BONUS * mult)} XP.`
+                : core.length
+                  ? `${need - done} more to keep your streak (${need} of ${core.length} is enough). Clear all for +${Math.round(CLEAR_BONUS * mult)} XP.${
+                      stake.length ? ` Fall short and you lose: ${stake.map((p) => p.title).join(', ')}.` : ''
+                    }`
+                  : 'No quests scheduled today. Add some in the Quests tab.'}
           </Text>
         </View>
 
@@ -142,7 +178,7 @@ export function Today({ s, act }: { s: State; act: Act }) {
           <Frame color={C.danger} style={{ backgroundColor: C.dangerSoft, gap: 4 }}>
             <Text style={{ fontFamily: F.display, color: C.danger, fontSize: 17, letterSpacing: 1.5, textTransform: 'uppercase' }}>Locked today</Text>
             <Text style={[st.dim, { color: '#E5B7B2', marginBottom: 8 }]}>
-              You missed {s.missRun === 1 ? 'yesterday' : `${s.missRun} days in a row`}. Clear today to unlock everything tomorrow.
+              You missed {s.missRun === 1 ? 'yesterday' : `${s.missRun} days in a row`}. Do {need} of {core.length} quests today to unlock everything tomorrow.
             </Text>
             {locked.map((p) => {
               const broke = s.broken.includes(p.id);
@@ -173,12 +209,12 @@ export function Today({ s, act }: { s: State; act: Act }) {
 
         {yesterday && yesterday.total > 0 && (
           <View style={[st.row, { gap: 10, paddingHorizontal: 4 }]}>
-            <Dot color={yesterday.done === yesterday.total ? C.accent : C.danger} />
+            <Dot color={passed(yesterday.done, yesterday.total) ? C.accent : C.danger} />
             <Text style={[st.dim, { flex: 1 }]}>
               <Text style={{ color: C.text, fontWeight: '700' }}>
                 Yesterday {yesterday.done}/{yesterday.total}, grade {grade(yesterday.done, yesterday.total)}.
               </Text>{' '}
-              {yesterday.done === yesterday.total ? 'Day cleared.' : 'Streak reset. A penalty quest was added.'}
+              {yesterday.done === yesterday.total ? 'Day cleared.' : passed(yesterday.done, yesterday.total) ? 'Streak kept.' : 'Streak reset. A penalty quest was added.'}
             </Text>
           </View>
         )}
@@ -236,7 +272,7 @@ export function Today({ s, act }: { s: State; act: Act }) {
                 ))}
 
                 {isTasks &&
-                  s.todos.map((t) => (
+                  [...openTodos(s), ...s.todos.filter((t) => t.doneOn)].map((t) => (
                     <Pressable
                       key={t.id}
                       onPress={() => (buzz(), act((x) => toggleTodo(x, t.id)))}
@@ -248,9 +284,17 @@ export function Today({ s, act }: { s: State; act: Act }) {
                       <Check done={!!t.doneOn} color={a.color} />
                       <View style={{ flex: 1 }}>
                         <Text style={[st.body, !!t.doneOn && doneText]}>{t.title}</Text>
-                        <Text style={st.dim}>{EFFORT[t.difficulty]} task</Text>
+                        <Text style={st.dim}>
+                          {EFFORT[t.difficulty]} task
+                          {!!t.due && !t.doneOn && <Text style={t.due < s.day ? { color: C.danger, fontWeight: '700' } : undefined}>{`  ·  ${dueLabel(s, t)}`}</Text>}
+                        </Text>
                       </View>
                       <Text style={[xpText, st.num, !!t.doneOn && { color: C.dim }]}>+{t.xp ?? Math.round(TODO_XP[t.difficulty] * mult)}</Text>
+                      {!t.doneOn && (
+                        <Pressable onPress={() => split(t)} disabled={!!splitting} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Break ${t.title} into steps`}>
+                          <Text style={{ color: C.accent, fontSize: 13, fontWeight: '700', paddingLeft: 6 }}>{splitting === t.id ? '…' : 'Steps'}</Text>
+                        </Pressable>
+                      )}
                       {!t.doneOn && (
                         <Pressable onPress={() => act((x) => deleteTodo(x, t.id))} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Delete ${t.title}`}>
                           <Text style={{ color: C.dim, fontSize: 22, paddingLeft: 4 }}>×</Text>
@@ -280,8 +324,16 @@ export function Today({ s, act }: { s: State; act: Act }) {
                         <Chip key={e} label={`${e} +${TODO_XP[i]}`} on={diff === i} color={a.color} onPress={() => setDiff(i)} />
                       ))}
                     </View>
+                    <View style={st.wrap}>
+                      {DUE.map(([label, n]) => (
+                        <Chip key={label} label={label} on={due === n} color={a.color} onPress={() => setDue(n)} />
+                      ))}
+                    </View>
+                    <Text style={st.dim}>“Steps” on a task has Claude break it into small ones. Dated tasks go to the top when they come due.</Text>
+                    {!!taskError && <Text style={{ color: C.danger, fontSize: 14, lineHeight: 20 }}>{taskError}</Text>}
                   </View>
                 )}
+                {isTasks && <MailBox s={s} act={act} kind="todos" />}
               </Group>
             </View>
           );
@@ -304,6 +356,13 @@ export function Today({ s, act }: { s: State; act: Act }) {
   );
 }
 
+const DUE: [string, number | null][] = [
+  ['No date', null],
+  ['Today', 0],
+  ['Tomorrow', 1],
+  ['In a week', 7],
+];
+
 function QuestRow({ s, q, color, onPress, onMore }: { s: State; q: Quest; color: string; onPress: () => void; onMore: () => void }) {
   const done = isDone(s, q);
   const cur = s.progress[q.id] ?? 0;
@@ -312,14 +371,22 @@ function QuestRow({ s, q, color, onPress, onMore }: { s: State; q: Quest; color:
   const showCount = q.target > 1 && (isStepper(q) || fromData || cur > 0);
   const hint = (() => {
     const sleep = s.sleep[s.day];
-    if (q.auto === 'todos') return 'fills as you finish tasks below';
+    if (q.auto === 'todos') {
+      const next = todaysTodos(s).map((t) => t.title); // the quest names its tasks instead of saying "2 tasks"
+      return next.length ? `next: ${next.join(' · ')}` : done ? '' : 'add tasks below';
+    }
+    const session = studyToday(s, q);
+    if (session) return session;
+    if (s.study?.questId === q.id) return 'plan finished: make the next one on the Quests tab';
     if (q.auto === 'sleep') return !fromData ? 'tap if you slept enough' : sleep?.source === 'whoop' ? 'from WHOOP' : 'from your entry';
     if (q.auto === 'bed') return fromData ? `in bed ${fmtTime(sleep!.bed!)} last night, target ${fmtTime(s.settings.bedBy)}` : 'last night, tap if you were';
     if (q.auto === 'wake') return fromData ? `up ${fmtTime(sleep!.wake!)}, target ${fmtTime(s.settings.wakeBy)}` : `by ${fmtTime(s.settings.wakeBy)}`;
     if (q.auto === 'spend') return fromData ? 'from your spending log' : 'log it on the Money tab';
     if (fromData) return 'from your food log';
     if (isStepper(q) && !done) return 'tap to add 1';
-    return q.adaptive ? 'adapts' : '';
+    if (!q.adaptive) return '';
+    const left = HITS_TO_GROW - q.hitRun; // so the next step up is something to aim at, not a surprise
+    return `${left} more ${left === 1 ? 'hit' : 'hits'} to +${growStep(q.target)}`;
   })();
   const amount = q.target > 1 ? `${showCount ? `${cur}/` : ''}${q.target} ${q.unit}` : '';
   const sub = [amount, hint, q.optional ? 'bonus' : ''].filter(Boolean).join('  ·  ');

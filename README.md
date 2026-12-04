@@ -26,14 +26,16 @@ Screenshots show demo data in the web preview.
 | Tab | What you get |
 | --- | --- |
 | **Today** | The day's quests for meals, water, training, sleep, tasks and money. Each one pays XP. A streak multiplies it. |
-| **Food** | Type what you ate and Claude estimates calories and macros. The Tavern does the same for drinks. A meal planner writes a grocery list. |
-| **Money** | A monthly budget turned into "safe to spend today". |
+| **Food** | Type what you ate, or photograph the plate, and Claude estimates calories and macros. The Tavern does the same for drinks. A meal planner writes a grocery list. |
+| **Money** | A monthly budget turned into "safe to spend today". Photograph a bill and Claude reads the total for you to check and log. |
 | **Status** | Level, rank (E to S), streaks, milestones, and insights such as your pace and how many days until the next rank. |
 | **Quests** | Edit quests, privileges and punishments by hand, or tell the System what you want in plain words and approve its changes. |
 
 ### Punishments
 
+- A day is kept when 80% of its required quests are done, so one slip costs nothing. Doing all of them pays a bonus.
 - Miss a day and the first privilege on your list is locked for the next day.
+- Counted quests such as push-ups grow with you: three hits raise the target a step, two misses in a row lower it.
 - **Phone lock**: a Shortcuts automation sends you back to LvlUp when you open a locked app. Each attempt costs 10 XP. Setup steps are inside the app, on the Quests tab under "Lock apps on this phone".
 
 ## How it is built

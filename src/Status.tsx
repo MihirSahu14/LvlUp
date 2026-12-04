@@ -274,7 +274,7 @@ function Insights({ s }: { s: State }) {
     rows.push(['Next level', i.levelIn ? `${i.toLevel} XP away: ${days(i.levelIn)} at this pace.` : `${i.toLevel} XP away. Clear a day to get an estimate.`]);
     if (i.rank && i.rankIn) rows.push([`Rank ${i.rank.rank}`, `${i.toRank.toLocaleString('en-US')} XP away: ${days(i.rankIn)} at this pace.`]);
     const spread = i.bestDay && i.worstDay ? ` Strongest on ${i.bestDay.name}s (${pct(i.bestDay.rate)}), weakest on ${i.worstDay.name}s (${pct(i.worstDay.rate)}).` : '';
-    rows.push(['Cleared', `${i.cleared} of the last ${i.of} ${i.of === 1 ? 'day' : 'days'}.${spread}`]);
+    rows.push(['Days kept', `${i.cleared} of the last ${i.of} ${i.of === 1 ? 'day' : 'days'}.${spread}`]);
   }
   if (i.strong && i.weak) rows.push(['Attributes', `${i.strong.stat} leads at ${i.strong.value}. ${i.weak.stat} is furthest behind at ${i.weak.value}: finish one ${i.weak.name} quest a day to close it.`]);
   return (

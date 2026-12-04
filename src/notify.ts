@@ -38,10 +38,10 @@ export async function syncReminders(s: State, now = new Date()) {
       if (date <= now || (i === 0 && left === 0)) continue;
       const body =
         i === 0
-          ? `${left} quest${left === 1 ? '' : 's'} left today.${s.streak ? ` Your ${s.streak}-day streak is on the line.` : ''}${lose}`
+          ? `${left} more quest${left === 1 ? '' : 's'} to keep today.${s.streak ? ` Your ${s.streak}-day streak is on the line.` : ''}${lose}`
           : `Your quests are waiting.${lose || ' Miss the day and a penalty is added.'}`;
       await N.scheduleNotificationAsync({
-        content: { title: i === 0 ? 'Day is not cleared yet' : 'You have not checked in', body },
+        content: { title: i === 0 ? 'Day is not safe yet' : 'You have not checked in', body },
         trigger: { type: N.SchedulableTriggerInputTypes.DATE, date },
       });
     }

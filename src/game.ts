@@ -22,7 +22,12 @@ export type Quest = {
   penaltyDay?: string; // exists for this one day only
 };
 
-export type Todo = { id: string; title: string; difficulty: number; createdOn: string; doneOn?: string; xp?: number };
+export type Todo = { id: string; title: string; difficulty: number; createdOn: string; doneOn?: string; xp?: number; due?: string };
+export type Fixed = { id: string; name: string; amount: number; day: number }; // a bill that comes every month, on this day of the month
+export type Study = { goal: string; questId: string; sessions: string[]; at: number }; // `at`: the session up next
+// Found in the user's email and waiting for a yes or no. Nothing from email is logged without a tap.
+export type MailBill = { id: string; total: number; category: string; note: string; day: string };
+export type MailTodo = { id: string; title: string; difficulty: number; due?: string };
 export type LogEntry = { id: string; title: string; areaId: string; day: string; xp: number; lockId?: string };
 export type DayRecord = { day: string; done: number; total: number; xp: number };
 export type Profile = { sex: 'm' | 'f'; age: number; heightCm: number; weightKg: number; activity: number; goal: 'bulk' | 'cut' | 'keep' };
@@ -75,7 +80,17 @@ export type State = {
   missRun: number; // missed days in a row
   milestones: Milestone[]; // big one-off goals
   spend: Expense[];
-  money: { budget: number; symbol: string }; // budget is per calendar month, 0 = not set
+  money: {
+    budget: number; // per calendar month, 0 = not set. With an income on file it is income − fixed bills − savings.
+    symbol: string;
+    income: number; // a month, after tax. 0 = not given, the budget is typed by hand
+    save: number; // put aside each month
+    fixed: Fixed[]; // rent, subscriptions: paid outside the budget
+    limits: Record<string, number>; // spending category -> most to spend on it in a month
+    review: { day: string; text: string; cuts: string[] } | null; // the last weekly review
+  };
+  study: Study | null; // the plan behind the study quest
+  mail: { seen: string[]; bills: MailBill[]; todos: MailTodo[] }; // `seen`: email ids already read, so they are not offered twice
   plan: PlanMeal[]; // meals planned for today and the days ahead
   groceries: Grocery[];
   settings: Settings;
@@ -101,6 +116,7 @@ export const CLEAR_BONUS = 50;
 export const BREAK_XP = 50; // XP lost for using a locked privilege
 export const SPEND_CATEGORIES = ['Groceries', 'Eating out', 'Transport', 'Bills', 'Fun', 'Shopping', 'Health', 'Other'];
 const SPEND_QUEST = "Log today's spending";
+const STUDY_QUEST = 'Study or skill work';
 
 // ---------- dates ----------
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -204,7 +220,7 @@ export function initial(today: string): State {
       quest('care', 'Clean clothes', 5, 1, '', { optional: true }),
       quest('home', '10-minute tidy', 10),
       quest('home', 'Dishes done', 10),
-      quest('mind', 'Study or skill work', 20, 30, 'min', { adaptive: true }),
+      quest('mind', STUDY_QUEST, 20, 30, 'min', { adaptive: true }),
       quest('money', SPEND_QUEST, 5, 1, '', { optional: true, auto: 'spend' }),
       quest('money', 'Weekly budget review', 15, 1, '', { optional: true, days: [0] }),
       quest('discipline', 'Sleep 7+ hours', 20, 7, 'hours', { auto: 'sleep' }),
@@ -232,7 +248,9 @@ export function initial(today: string): State {
     missRun: 0,
     milestones: [],
     spend: [],
-    money: { budget: 0, symbol: '$' },
+    money: { budget: 0, symbol: '$', income: 0, save: 0, fixed: [], limits: {}, review: null },
+    study: null,
+    mail: { seen: [], bills: [], todos: [] },
     plan: [],
     groceries: [],
     settings: { reminders: false, askedReminders: false, morningHour: 8, eveningHour: 20, bedBy: 23 * 60 + 30, wakeBy: 7 * 60 },
@@ -247,7 +265,7 @@ export function hydrate(raw: unknown, today: string): State {
   // Older saves: wire the default quests that now follow data (spending log, WHOOP bed and wake times).
   const wire: Record<string, Auto> = { [SPEND_QUEST]: 'spend', 'Up on time': 'wake', 'In bed on time': 'bed' };
   const quests = r.quests.map((q) => (!q.auto && wire[q.title] ? { ...q, auto: wire[q.title] } : q));
-  return rollover({ ...base, ...r, quests, money: { ...base.money, ...r.money }, settings: { ...base.settings, ...r.settings } }, today);
+  return rollover({ ...base, ...r, quests, money: { ...base.money, ...r.money }, mail: { ...base.mail, ...r.mail }, settings: { ...base.settings, ...r.settings } }, today);
 }
 
 // ---------- queries ----------
@@ -258,7 +276,17 @@ export const questsFor = (s: State, day = s.day) => {
 /** The quests that decide whether a day is cleared. Bonus quests are left out. */
 export const coreFor = (s: State, day = s.day) => questsFor(s, day).filter((q) => !q.optional);
 export const isDone = (s: State, q: Quest) => (s.progress[q.id] ?? 0) >= q.target;
-export const remaining = (s: State) => coreFor(s).filter((q) => !isDone(s, q)).length;
+
+// A day is kept at 80% of the required quests, so one late night or a skipped shower does not cost the streak
+// and a privilege. Doing all of them still pays the all-clear bonus. Change PASS to make the game stricter or softer.
+export const PASS = 0.8;
+export const passMark = (total: number) => Math.ceil(total * PASS);
+export const passed = (done: number, total: number) => total > 0 && done >= passMark(total);
+/** Quests still needed today to keep the streak. */
+export const remaining = (s: State) => {
+  const core = coreFor(s);
+  return Math.max(0, passMark(core.length) - core.filter((q) => isDone(s, q)).length);
+};
 
 export function foodTotals(s: State, day = s.day): Macros {
   const t = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
@@ -409,9 +437,40 @@ export function deleteArea(s: State, id: string): State {
 }
 
 // ---------- tasks ----------
-export function addTodo(s: State, title: string, difficulty: number): State {
+const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const daysBetween = (from: string, to: string) => Math.round((parseDay(to).getTime() - parseDay(from).getTime()) / 864e5);
+
+export function addTodo(s: State, title: string, difficulty: number, due?: string): State {
   if (!title.trim()) return s;
-  return { ...s, todos: [...s.todos, { id: newId(), title: title.trim(), difficulty, createdOn: s.day }] };
+  return { ...s, todos: [...s.todos, { id: newId(), title: title.trim(), difficulty, createdOn: s.day, due: isDay(due) ? due : undefined }] };
+}
+
+/** Open tasks in the order to do them: overdue and soonest due first, then the oldest. */
+export const openTodos = (s: State) =>
+  s.todos.filter((t) => !t.doneOn).sort((a, b) => (a.due ?? '9').localeCompare(b.due ?? '9') || a.createdOn.localeCompare(b.createdOn));
+
+/** The tasks the Clear tasks quest still wants today, by name. Any finished task counts; these are the ones to start with. */
+export function todaysTodos(s: State): Todo[] {
+  const q = questsFor(s).find((x) => x.auto === 'todos');
+  return q ? openTodos(s).slice(0, Math.max(0, q.target - s.todos.filter((t) => t.doneOn === s.day).length)) : [];
+}
+
+export function dueLabel(s: State, t: Todo): string {
+  if (!t.due) return '';
+  const n = daysBetween(s.day, t.due);
+  if (n < 0) return `overdue ${-n} ${n === -1 ? 'day' : 'days'}`;
+  return n === 0 ? 'due today' : n === 1 ? 'due tomorrow' : n < 7 ? `due ${DAY3[parseDay(t.due).getDay()]}` : `due in ${n} days`;
+}
+
+/** Swap one vague task for the concrete steps it is made of. They keep its place and its due date. */
+export function splitTodo(s: State, id: string, steps: { title: string; difficulty?: number }[]): State {
+  const t = s.todos.find((x) => x.id === id && !x.doneOn);
+  const parts = (Array.isArray(steps) ? steps : [])
+    .map((p) => ({ title: short(p?.title), difficulty: clamp(p?.difficulty, 0, 2, 0) }))
+    .filter((p) => p.title)
+    .slice(0, 6);
+  if (!t || parts.length < 2) return s;
+  return { ...s, todos: s.todos.flatMap((x) => (x.id === id ? parts.map((p) => ({ id: newId(), ...p, createdOn: t.createdOn, due: t.due })) : [x])) };
 }
 
 export function toggleTodo(s: State, id: string): State {
@@ -430,6 +489,27 @@ export function toggleTodo(s: State, id: string): State {
 }
 
 export const deleteTodo = (s: State, id: string): State => ({ ...s, todos: s.todos.filter((t) => t.id !== id || t.doneOn) });
+
+// ---------- study plan ----------
+// "Study 30 min" says nothing about what to do. A plan is a list of named sessions; the study quest shows the next one,
+// and finishing the quest moves the plan on at midnight.
+/** Start a plan. It hangs on the study quest, which is made again if it was deleted. */
+export function setStudy(s: State, goal: string, sessions: string[]): State {
+  const list = (Array.isArray(sessions) ? sessions : [])
+    .map((t) => String(t ?? '').trim().slice(0, 90))
+    .filter(Boolean)
+    .slice(0, 30);
+  if (!short(goal) || !list.length) return s;
+  let n = s;
+  let q = s.quests.find((x) => x.id === s.study?.questId) ?? s.quests.find((x) => x.title === STUDY_QUEST);
+  if (!q) {
+    n = saveQuest(s, { title: STUDY_QUEST, areaId: (s.areas.find((a) => a.id === 'mind') ?? s.areas[0]).id, target: 30, unit: 'min', xp: 20, adaptive: true });
+    q = n.quests.at(-1)!;
+  }
+  return { ...n, study: { goal: short(goal), questId: q.id, sessions: list, at: 0 } };
+}
+/** The session the quest is asking for today. Undefined when there is no plan or it has run out. */
+export const studyToday = (s: State, q: Quest) => (s.study?.questId === q.id ? s.study.sessions[s.study.at] : undefined);
 
 // ---------- log anything ----------
 export function logActivity(s: State, title: string, areaId: string, effort: number): State {
@@ -688,6 +768,7 @@ export type Command = {
   tally?: boolean;
   optional?: boolean;
   difficulty?: number;
+  due?: string;
 };
 
 const DAY3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -748,7 +829,8 @@ function runCommand(s: State, c: Command): { s: State; label: string } | null {
     }
     case 'task_add': {
       const d = clamp(c.difficulty, 0, 2, 1);
-      return title ? { s: addTodo(s, title, d), label: `New task: ${title} (${EFFORT[d]})` } : null;
+      const due = isDay(c.due) ? c.due : undefined;
+      return title ? { s: addTodo(s, title, d, due), label: `New task: ${title} (${EFFORT[d]}${due ? `, due ${due}` : ''})` } : null;
     }
     case 'task_delete': {
       const t = s.todos.find((x) => x.id === c.id && !x.doneOn);
@@ -809,18 +891,82 @@ export function runCommands(s: State, cmds: Command[]): { s: State; labels: stri
 const cents = (v: unknown) => Math.min(1e7, Math.max(0, Math.round((Number(v) || 0) * 100) / 100));
 export const fmtMoney = (s: State, n: number) => `${n < 0 ? '−' : ''}${s.money.symbol}${Math.abs(n).toFixed(2).replace(/\.00$/, '')}`;
 
-/** An amount of 0 is allowed: it records a no-spend day, which still counts as logged. */
-export function addExpense(s: State, amount: number, category: string, note = ''): State {
+/** An amount of 0 is allowed: it records a no-spend day, which still counts as logged. `day` is for a bill dated earlier. */
+export function addExpense(s: State, amount: number, category: string, note = '', day = s.day): State {
   const cat = SPEND_CATEGORIES.find((c) => c.toLowerCase() === category.trim().toLowerCase()) ?? 'Other';
-  return resync({ ...s, spend: [...s.spend, { id: newId(), day: s.day, amount: cents(amount), category: cat, note: short(note) }] });
+  const on = isDay(day) && day <= s.day && day >= addDays(s.day, -60) ? day : s.day;
+  return resync({ ...s, spend: [...s.spend, { id: newId(), day: on, amount: cents(amount), category: cat, note: short(note) }] });
 }
 
 export const deleteExpense = (s: State, id: string): State => dropAuto({ ...s, spend: s.spend.filter((e) => e.id !== id) });
 
 export const setBudget = (s: State, budget: number, symbol: string): State => ({
   ...s,
-  money: { budget: cents(budget), symbol: symbol.trim().slice(0, 3) || '$' },
+  money: { ...s.money, budget: cents(budget), symbol: symbol.trim().slice(0, 3) || '$' },
 });
+
+/** What the plan leaves to spend in a month: income − fixed bills − savings. Never below zero. */
+export const spendable = (income: number, save: number, fixed: { amount: number }[]) =>
+  Math.max(0, cents(cents(income) - cents(save) - fixed.reduce((n, f) => n + cents(f.amount), 0)));
+
+/** The money plan: income, savings, fixed bills and category limits. With an income the monthly budget is worked out, not typed. */
+export function setMoneyPlan(
+  s: State,
+  p: { income: number; save: number; fixed: { name: string; amount: number; day: number }[]; limits: Record<string, number> },
+): State {
+  const fixed = p.fixed
+    .map((f) => ({ id: newId(), name: short(f.name), amount: cents(f.amount), day: clamp(f.day, 1, 31, 1) }))
+    .filter((f) => f.name && f.amount > 0)
+    .slice(0, 30);
+  const limits = Object.fromEntries(SPEND_CATEGORIES.map((c) => [c, cents(p.limits?.[c])] as const).filter(([, v]) => v > 0));
+  const income = cents(p.income);
+  const save = cents(p.save);
+  return { ...s, money: { ...s.money, income, save, fixed, limits, budget: income ? spendable(income, save, fixed) : s.money.budget } };
+}
+
+/** Fixed bills in the order they come due. A bill dated the 31st falls on the last day of a shorter month. */
+export function upcomingFixed(s: State) {
+  const d = parseDay(s.day);
+  const on = (monthsAhead: number, day: number) => {
+    const last = new Date(d.getFullYear(), d.getMonth() + monthsAhead + 1, 0).getDate();
+    return new Date(d.getFullYear(), d.getMonth() + monthsAhead, Math.min(day, last));
+  };
+  return s.money.fixed
+    .map((f) => ({ ...f, inDays: Math.round(((on(0, f.day) < d ? on(1, f.day) : on(0, f.day)).getTime() - d.getTime()) / 864e5) }))
+    .sort((a, b) => a.inDays - b.inDays);
+}
+
+export const setReview = (s: State, text: string, cuts: string[]): State => ({
+  ...s,
+  money: { ...s.money, review: { day: s.day, text: String(text ?? '').trim().slice(0, 600), cuts: (Array.isArray(cuts) ? cuts : []).map((c) => String(c).trim().slice(0, 200)).filter(Boolean).slice(0, 3) } },
+});
+
+// ---------- email ----------
+/** Store what a mail check found. Bills and tasks wait as proposals until the user takes or drops each one. */
+export function setMail(s: State, readIds: string[], bills: Partial<MailBill>[], todos: Partial<MailTodo>[]): State {
+  const newBills = (Array.isArray(bills) ? bills : [])
+    .map((b) => ({ id: newId(), total: cents(b?.total), category: String(b?.category ?? ''), note: short(b?.note), day: isDay(b?.day) ? b.day : s.day }))
+    .filter((b) => b.total > 0);
+  const newTodos = (Array.isArray(todos) ? todos : [])
+    .map((t) => ({ id: newId(), title: short(t?.title), difficulty: clamp(t?.difficulty, 0, 2, 0), due: isDay(t?.due) ? t.due : undefined }))
+    .filter((t) => t.title);
+  return {
+    ...s,
+    mail: { seen: [...s.mail.seen, ...readIds].slice(-400), bills: [...s.mail.bills, ...newBills].slice(-30), todos: [...s.mail.todos, ...newTodos].slice(-30) },
+  };
+}
+export const dropMail = (s: State, id: string): State => ({
+  ...s,
+  mail: { ...s.mail, bills: s.mail.bills.filter((b) => b.id !== id), todos: s.mail.todos.filter((t) => t.id !== id) },
+});
+export function takeMailBill(s: State, id: string): State {
+  const b = s.mail.bills.find((x) => x.id === id);
+  return b ? dropMail(addExpense(s, b.total, b.category, b.note, b.day), id) : s;
+}
+export function takeMailTodo(s: State, id: string): State {
+  const t = s.mail.todos.find((x) => x.id === id);
+  return t ? dropMail(addTodo(s, t.title, t.difficulty, t.due), id) : s;
+}
 
 /** This calendar month: spent, left, and what that leaves per day. `allowance` is today's share before today's spending. */
 export function spendSummary(s: State) {
@@ -832,7 +978,7 @@ export function spendSummary(s: State) {
   const daysLeft = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate() + 1; // counts today
   const budget = s.money.budget;
   const allowance = budget ? cents((budget - (spent - today)) / daysLeft) : 0;
-  const byCategory = SPEND_CATEGORIES.map((category) => ({ category, amount: sum(rows.filter((e) => e.category === category)) }))
+  const byCategory = SPEND_CATEGORIES.map((category) => ({ category, amount: sum(rows.filter((e) => e.category === category)), limit: s.money.limits[category] ?? 0 }))
     .filter((x) => x.amount > 0)
     .sort((a, b) => b.amount - a.amount);
   return { spent, today, budget, left: Math.round((budget - spent) * 100) / 100, daysLeft, allowance, byCategory };
@@ -916,7 +1062,7 @@ export function insights(s: State) {
     rank,
     toRank,
     rankIn: rank ? eta(toRank) : undefined,
-    cleared: last.filter((h) => h.done === h.total).length,
+    cleared: last.filter((h) => passed(h.done, h.total)).length,
     of: last.length,
     bestDay: uneven ? weekdays[0] : undefined,
     worstDay: uneven ? worst : undefined,
@@ -926,18 +1072,24 @@ export function insights(s: State) {
 }
 
 // ---------- day rollover ----------
-// A full week of hits raises the target 10%. Two misses in a row lower it 10%.
-// ponytail: capped at 3x and floored at half of the target the user set; editing the target re-bases it.
-export const HITS_TO_GROW = 7;
-function adapt(q: Quest, hit: boolean): Quest {
-  if (hit) {
+// Progressive overload. Three hits raise the target one step. Beating it by 20% raises it the next day.
+// One miss takes a hit back, so an off day slows progress without wiping it. Two misses in a row lower the target 10%.
+// `hitRun` counts hits since the target last moved (they need not be in a row); `missRun` counts misses in a row.
+// ponytail: floored at half of the target the user set and capped at 3x (10x for training, where the point is to keep climbing);
+// editing the target re-bases both. Per-quest caps if these two ever feel wrong.
+export const HITS_TO_GROW = 3;
+export const BEAT_BY = 1.2;
+/** One step up: 5% of the target, at least 1. Small enough to manage every few days for months. */
+export const growStep = (target: number) => Math.max(1, Math.round(target * 0.05));
+function adapt(q: Quest, amount: number): Quest {
+  if (amount >= q.target) {
     const hitRun = q.hitRun + 1;
-    if (hitRun < HITS_TO_GROW) return { ...q, hitRun, missRun: 0 };
-    const grown = Math.max(q.target + 1, Math.round(q.target * 1.1));
-    return { ...q, hitRun: 0, missRun: 0, target: Math.max(q.target, Math.min(q.baseTarget * 3, grown)) };
+    if (hitRun < HITS_TO_GROW && amount < q.target * BEAT_BY) return { ...q, hitRun, missRun: 0 };
+    const cap = q.baseTarget * (q.areaId === 'training' ? 10 : 3);
+    return { ...q, hitRun: 0, missRun: 0, target: Math.max(q.target, Math.min(cap, q.target + growStep(q.target))) };
   }
   const missRun = q.missRun + 1;
-  if (missRun < 2) return { ...q, missRun, hitRun: 0 };
+  if (missRun < 2) return { ...q, missRun, hitRun: Math.max(0, q.hitRun - 1) };
   const floor = Math.max(1, Math.ceil(q.baseTarget / 2));
   return { ...q, missRun: 0, hitRun: 0, target: Math.max(floor, Math.min(q.target - 1, Math.round(q.target * 0.9))) };
 }
@@ -952,14 +1104,14 @@ function closeDay(s: State): State {
   const kept = qs
     .filter((q) => !q.penaltyDay && (q.target > 1 || !!q.unit) && (s.progress[q.id] ?? 0) > 0)
     .map((q) => ({ day, questId: q.id, title: q.title, amount: s.progress[q.id], unit: q.unit }));
-  const cleared = total > 0 && done === total;
+  const cleared = passed(done, total); // enough of the day, not every last quest
   const streak = total === 0 ? s.streak : cleared ? s.streak + 1 : 0;
   const missRun = total === 0 ? s.missRun : cleared ? 0 : s.missRun + 1;
   const scheduled = new Set(qs.map((q) => q.id));
   const next = addDays(day, 1);
   const quests = s.quests
     .filter((q) => !q.penaltyDay || q.penaltyDay > day)
-    .map((q) => (scheduled.has(q.id) && q.adaptive ? adapt(q, isDone(s, q)) : q));
+    .map((q) => (scheduled.has(q.id) && q.adaptive ? adapt(q, s.progress[q.id] ?? 0) : q));
   if (total > 0 && !cleared && s.areas.length) {
     const area = s.areas.find((a) => a.id === 'training') ?? s.areas[0];
     quests.push(quest(area.id, 'Penalty: squats', 10, 10 + levelFor(s.xp).level, 'reps', { penaltyDay: next }));
@@ -980,6 +1132,7 @@ function closeDay(s: State): State {
     plan: s.plan.filter((p) => p.day >= next),
     sleep: Object.fromEntries(Object.entries(s.sleep).filter(([d]) => d >= keepFrom)),
     missRun,
+    study: s.study && qs.some((q) => q.id === s.study!.questId && isDone(s, q)) ? { ...s.study, at: s.study.at + 1 } : s.study,
     locked: s.privileges.slice(0, missRun).map((p) => p.id),
     broken: [],
     attempts: {},

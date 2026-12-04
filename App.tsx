@@ -12,6 +12,7 @@ import { Status } from './src/Status';
 import { Today } from './src/Today';
 import { LevelUp, useGame } from './src/store';
 import { Btn, C, F, Label, RankBadge, st } from './src/ui';
+import { finishGmailLogin, isGmailRedirect } from './src/gmail';
 import { finishWhoopLogin, isWhoopRedirect } from './src/whoop';
 
 const TABS = ['Today', 'Food', 'Money', 'Status', 'Quests'] as const;
@@ -42,6 +43,13 @@ function Shell() {
       // A Shortcuts automation opens levelup://gate?app=instagram when a gated app is opened.
       const gate = url && /\/gate\?(?:.*&)?app=([^&#]+)/.exec(url);
       if (gate) return setGateHit({ app: decodeURIComponent(gate[1]), key: Date.now() });
+      // Google sends the user back to com.levelup.quest:/oauthredirect?code=... after they allow Gmail.
+      if (url && isGmailRedirect(url)) {
+        finishGmailLogin(url)
+          .then((box) => setNotice(box === 'money' ? 'Money Gmail connected. Check it from the Money tab.' : 'Main Gmail connected. Check it from the task list.'))
+          .catch((e) => setNotice(e instanceof Error ? e.message : 'Gmail sign-in failed.'));
+        return;
+      }
       if (!url || !isWhoopRedirect(url)) return;
       finishWhoopLogin(url)
         .then(syncWhoop)

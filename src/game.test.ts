@@ -151,30 +151,68 @@ test('rollover: a year away is capped and the clock going backwards is ignored',
   assert.equal(g.rollover(s, D), s);
 });
 
-test('adaptive targets rise after a week of hits, fall after 2 misses, stay between half and 3x', () => {
+test('adaptive targets: 3 hits step up, beating it steps up at once, a miss costs one hit, 2 misses step down', () => {
   let s = fresh();
   const id = byTitle(s, 'Push-ups').id;
-  const target = () => s.quests.find((q) => q.id === id)!.target;
+  const study = byTitle(s, 'Study or skill work').id;
+  const target = (q = id) => s.quests.find((x) => x.id === q)!.target;
   let day = D;
-  const hitDays = (n: number) => {
+  const next = () => (s = g.rollover(s, (day = g.addDays(day, 1))));
+  const hitDays = (n: number, q = id) => {
     for (let i = 0; i < n; i++) {
-      s = g.setProgress(s, id, target());
-      s = g.rollover(s, (day = g.addDays(day, 1)));
+      s = g.setProgress(s, q, target(q));
+      next();
     }
   };
-  hitDays(6);
+  hitDays(2);
   assert.equal(target(), 10);
   hitDays(1);
+  assert.equal(target(), 11); // third hit
+  hitDays(2);
+  next(); // one off day: a hit is taken back, the target stays
   assert.equal(target(), 11);
-  s = g.rollover(s, (day = g.addDays(day, 1)));
-  assert.equal(target(), 11); // one miss changes nothing
-  s = g.rollover(s, (day = g.addDays(day, 1)));
-  assert.equal(target(), 10);
-  hitDays(7 * 40);
-  assert.equal(target(), 30); // capped at 3x
+  hitDays(1);
+  assert.equal(target(), 11); // 2 hits again, not 3
+  hitDays(1);
+  assert.equal(target(), 12);
+  s = g.setProgress(s, id, 15); // 25% over the target
+  next();
+  assert.equal(target(), 13); // goes up the next day, no waiting
+  next();
+  assert.equal(target(), 13); // one miss changes nothing
+  next();
+  assert.equal(target(), 12); // two in a row: down 10%
+  hitDays(3 * 200);
+  assert.equal(target(), 100); // training climbs to 10x what the user set
+  hitDays(3 * 60, study);
+  assert.equal(target(study), 90); // everything else stops at 3x
   for (let i = 0; i < 3; i++) s = g.rollover(s, (day = g.addDays(day, 25)));
   assert.equal(target(), 5); // floored at half
   assert.equal(byTitle(s, 'Breakfast').target, 1); // check-offs never change
+});
+
+test('a day is kept at 80% of the required quests: no streak loss, no lock, no penalty, but no all-clear bonus', () => {
+  const core = g.coreFor(fresh());
+  const need = g.passMark(core.length);
+  assert.ok(need < core.length); // there is room for a slip
+  // Clear everything, then undo quests that can be untapped by hand.
+  const undo = ['Shower', '10-minute tidy', 'Dishes done', 'No phone for first 30 min'];
+  let s = clearAll({ ...fresh(), streak: 4 });
+  const slips = core.length - need;
+  for (const t of undo.slice(0, slips)) s = g.tapQuest(s, byTitle(s, t).id);
+  assert.equal(g.remaining(s), 0); // exactly at the pass mark
+  assert.equal(s.bonus, 0);
+  let kept = g.rollover(s, g.addDays(D, 1));
+  assert.equal(kept.streak, 5);
+  assert.deepEqual(kept.locked, []);
+  assert.ok(!kept.quests.some((q) => q.penaltyDay));
+  // one more slip is one too many
+  s = g.tapQuest(s, byTitle(s, undo[slips]).id);
+  assert.equal(g.remaining(s), 1);
+  kept = g.rollover(s, g.addDays(D, 1));
+  assert.equal(kept.streak, 0);
+  assert.equal(kept.locked.length, 1);
+  assert.ok(kept.quests.some((q) => q.penaltyDay));
 });
 
 test('quests only show on their weekdays', () => {
@@ -581,4 +619,95 @@ test('phone lock: the gate file lists only the apps that are free today, and ope
   assert.deepEqual([s.attempts[g.gateTarget(s, 'INSTAGRAM')!.id], s.xp], [7, 50]); // 10 XP for each of the first 5 tries
   assert.equal(g.gateAttempt(s, 'tiktok'), s); // no such privilege
   assert.deepEqual(g.rollover(s, g.addDays(D, 2)).attempts, {});
+});
+
+test('tasks: due dates order the list, the quest names its tasks, a vague task splits into steps', () => {
+  let s = fresh();
+  s = g.addTodo(s, 'someday', 0);
+  s = g.addTodo(s, 'next week', 1, g.addDays(D, 7));
+  s = g.addTodo(s, 'late', 2, g.addDays(D, -2));
+  s = g.addTodo(s, 'bad date', 0, 'tomorrow');
+  assert.deepEqual(g.openTodos(s).map((t) => t.title), ['late', 'next week', 'someday', 'bad date']);
+  assert.equal(s.todos.at(-1)!.due, undefined);
+  assert.equal(g.dueLabel(s, g.openTodos(s)[0]), 'overdue 2 days');
+  assert.deepEqual(g.todaysTodos(s).map((t) => t.title), ['late', 'next week']); // the quest asks for 2
+  s = g.toggleTodo(s, s.todos[0].id); // any task counts, and one fewer is named
+  assert.deepEqual(g.todaysTodos(s).map((t) => t.title), ['late']);
+  const late = s.todos.find((t) => t.title === 'late')!;
+  assert.equal(g.splitTodo(s, late.id, [{ title: 'only one' }]), s); // not a split
+  s = g.splitTodo(s, late.id, [{ title: 'Find the form', difficulty: 0 }, { title: 'Fill it in', difficulty: 9 }, { title: ' ' }]);
+  assert.ok(!s.todos.some((t) => t.title === 'late'));
+  const steps = s.todos.filter((t) => t.due === late.due);
+  assert.deepEqual(steps.map((t) => [t.title, t.difficulty]), [['Find the form', 0], ['Fill it in', 2]]);
+  assert.deepEqual(g.runCommands(s, [{ op: 'task_add', title: 'Call bank', due: g.addDays(D, 1) }]).s.todos.at(-1)!.due, g.addDays(D, 1));
+});
+
+test('study plan: the quest shows the next session and only a finished quest moves it on', () => {
+  let s = fresh();
+  assert.equal(g.setStudy(s, 'Rust', []), s);
+  s = g.setStudy(s, 'Rust', ['Install and run hello world', 'Ownership: 3 exercises', '']);
+  const q = byTitle(s, 'Study or skill work');
+  assert.equal(s.study!.sessions.length, 2);
+  assert.equal(g.studyToday(s, q), 'Install and run hello world');
+  assert.equal(g.studyToday(s, byTitle(s, 'Shower')), undefined);
+  s = g.rollover(s, g.addDays(D, 1)); // not done: same session tomorrow
+  assert.equal(g.studyToday(s, q), 'Install and run hello world');
+  s = g.rollover(g.setProgress(s, q.id, byTitle(s, q.title).target), g.addDays(D, 2));
+  assert.equal(g.studyToday(s, q), 'Ownership: 3 exercises');
+  s = g.rollover(g.setProgress(s, q.id, byTitle(s, q.title).target), g.addDays(D, 3));
+  assert.equal(g.studyToday(s, q), undefined); // plan has run out
+  const gone = g.setStudy(g.deleteQuest(s, q.id), 'Go', ['Tour of Go, part 1']);
+  assert.equal(byTitle(gone, 'Study or skill work').id, gone.study!.questId); // the quest is made again
+});
+
+test('money plan: budget is income minus bills and savings, limits flag a category, bills sort by due date', () => {
+  let s = g.setBudget(fresh(), 500, '€');
+  s = g.setMoneyPlan(s, { income: 0, save: 0, fixed: [], limits: {} });
+  assert.equal(s.money.budget, 500); // no income: the typed budget stays
+  s = g.setMoneyPlan(s, {
+    income: 3000,
+    save: 400,
+    fixed: [{ name: 'Rent', amount: 1200, day: 31 }, { name: 'Phone', amount: 40, day: 3 }, { name: '', amount: 9, day: 1 }],
+    limits: { 'Eating out': 100, Fun: 0, Nonsense: 5 },
+  });
+  assert.equal(s.money.budget, 1360);
+  assert.equal(s.money.symbol, '€');
+  assert.deepEqual(s.money.limits, { 'Eating out': 100 });
+  assert.equal(g.spendable(1000, 900, [{ amount: 500 }]), 0); // never negative
+  // D is 1 December: the phone bill is in 2 days, rent on the 31st
+  assert.deepEqual(g.upcomingFixed(s).map((f) => [f.name, f.inDays]), [['Phone', 2], ['Rent', 30]]);
+  const feb = g.upcomingFixed({ ...s, day: '2027-02-04' });
+  assert.deepEqual(feb.map((f) => [f.name, f.inDays]), [['Rent', 24], ['Phone', 27]]); // the 31st falls on 28 February
+  s = g.addExpense(s, 120, 'eating out', 'dinner');
+  const row = g.spendSummary(s).byCategory[0];
+  assert.deepEqual([row.category, row.amount, row.limit], ['Eating out', 120, 100]);
+  s = g.setReview(s, ' Mostly dinners. ', ['Cook twice', '', 'a', 'b', 'c']);
+  assert.deepEqual(s.money.review, { day: D, text: 'Mostly dinners.', cuts: ['Cook twice', 'a', 'b'] });
+});
+
+test('email: finds wait as proposals, taking one logs it on its date, each email is read once', () => {
+  let s = fresh();
+  s = g.setMail(
+    s,
+    ['m1', 'm2'],
+    [{ total: 23.456, category: 'groceries', note: 'Corner market', day: g.addDays(D, -1) }, { total: 0, category: 'Fun', note: 'free' }],
+    [{ title: 'Reply to landlord', difficulty: 7, due: g.addDays(D, 2) }, { title: '' }],
+  );
+  assert.deepEqual(s.mail.seen, ['m1', 'm2']);
+  assert.equal(s.mail.bills.length, 1);
+  assert.equal(s.mail.todos.length, 1);
+  assert.equal(s.spend.length, 0); // nothing is logged yet
+  assert.equal(s.todos.length, 0);
+  s = g.takeMailBill(s, s.mail.bills[0].id);
+  assert.deepEqual([s.spend[0].amount, s.spend[0].category, s.spend[0].day], [23.46, 'Groceries', g.addDays(D, -1)]);
+  s = g.takeMailTodo(s, s.mail.todos[0].id);
+  assert.deepEqual([s.todos[0].title, s.todos[0].difficulty, s.todos[0].due], ['Reply to landlord', 2, g.addDays(D, 2)]);
+  assert.deepEqual([s.mail.bills, s.mail.todos], [[], []]);
+  const old = JSON.parse(JSON.stringify(fresh()));
+  delete old.mail;
+  delete old.study;
+  old.money = { budget: 900, symbol: '$' };
+  const up = g.hydrate(old, D);
+  assert.deepEqual(up.mail, { seen: [], bills: [], todos: [] }); // saves from before these features open cleanly
+  assert.deepEqual([up.money.budget, up.money.fixed, up.money.limits, up.study], [900, [], {}, null]);
 });

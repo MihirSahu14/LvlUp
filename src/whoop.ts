@@ -11,10 +11,19 @@ const TOKEN = 'https://api.prod.whoop.com/oauth/oauth2/token';
 const API = 'https://api.prod.whoop.com/developer/v2';
 const SCOPE = 'offline read:sleep read:recovery';
 
-const form = (o: Record<string, string>) =>
+export const form = (o: Record<string, string>) =>
   Object.entries(o)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
+
+/** The ?a=b&c=d part of a redirect link. */
+export const query = (url: string) =>
+  new Map(
+    (url.split('?')[1] ?? '').split('&').map((kv) => {
+      const [k, v = ''] = kv.split('=');
+      return [k, decodeURIComponent(v)] as const;
+    }),
+  );
 
 export const isWhoopRedirect = (url: string) => url.startsWith(WHOOP_REDIRECT);
 export const whoopConnected = async () => !!(await getSecret('whoop_refresh'));
@@ -42,12 +51,7 @@ async function token(params: Record<string, string>): Promise<string> {
 
 /** Step 2: the app was opened by the redirect. Trade the code for tokens. */
 export async function finishWhoopLogin(url: string) {
-  const q = new Map(
-    (url.split('?')[1] ?? '').split('&').map((kv) => {
-      const [k, v = ''] = kv.split('=');
-      return [k, decodeURIComponent(v)] as const;
-    }),
-  );
+  const q = query(url);
   if (q.get('error')) throw new Error(`WHOOP said: ${q.get('error_description') ?? q.get('error')}`);
   if (!q.get('code') || q.get('state') !== (await getSecret('whoop_state'))) throw new Error('WHOOP sign-in did not match this app. Try Connect again.');
   await token({ grant_type: 'authorization_code', code: q.get('code')!, redirect_uri: WHOOP_REDIRECT });

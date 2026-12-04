@@ -4,6 +4,7 @@ import { ACTIVITY, MEALS, Profile, State, addFood, deleteFood, foodTotals, saveP
 import { FoodItem, estimateMeal } from './ai';
 import { MealPlan } from './Plan';
 import { Tavern } from './Tavern';
+import { pickPhoto } from './photo';
 import { getSecret } from './secrets';
 import { Act } from './store';
 import { Banner, Btn, C, Chip, Field, Gauge, Group, Heading, Label, Sheet, buzz, st } from './ui';
@@ -32,11 +33,14 @@ export function Food({ s, act }: { s: State; act: Act }) {
   const today = s.food.filter((f) => f.day === s.day);
   const isFav = (name: string) => s.favorites.some((f) => f.name.toLowerCase() === name.toLowerCase());
 
-  const estimate = async () => {
-    setBusy(true);
+  // From the text alone, or from a photo with the text as extra detail ("large portion").
+  const estimate = async (withPhoto = false) => {
     setError('');
     try {
-      setDraft(await estimateMeal(text.trim(), await getSecret('claude_key')));
+      const photo = withPhoto ? await pickPhoto() : undefined;
+      if (withPhoto && !photo) return;
+      setBusy(true);
+      setDraft(await estimateMeal(text.trim(), await getSecret('claude_key'), photo ?? undefined));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong. Enter the numbers by hand.');
     } finally {
@@ -99,9 +103,10 @@ export function Food({ s, act }: { s: State; act: Act }) {
             ))}
           </View>
           <View style={[st.row, { gap: 8 }]}>
-            <Btn label={busy ? 'Estimating…' : 'Estimate with AI'} onPress={estimate} disabled={busy || !hasKey || !text.trim()} style={{ flex: 1 }} />
+            <Btn label={busy ? 'Estimating…' : 'Estimate with AI'} onPress={() => estimate()} disabled={busy || !hasKey || !text.trim()} style={{ flex: 1 }} />
             <Btn label="By hand" kind="ghost" onPress={() => (setError(''), setDraft([{ ...blank(), name: text.trim() }]))} disabled={busy} />
           </View>
+          <Btn label="Estimate from a photo" kind="ghost" onPress={() => estimate(true)} disabled={busy || !hasKey} />
           {busy && <ActivityIndicator color={C.accent} />}
           {!hasKey && <Text style={st.dim}>AI estimates need a Claude API key. Add one in the Quests tab under Connections. “By hand” works without it.</Text>}
           {!!error && <Text style={{ color: C.danger, fontSize: 14, lineHeight: 20 }}>{error}</Text>}

@@ -4,6 +4,8 @@ import {
   ALL_DAYS,
   Area,
   BREAK_XP,
+  HITS_TO_GROW,
+  PASS,
   Quest,
   State,
   addPrivilege,
@@ -19,7 +21,9 @@ import {
   saveQuest,
 } from './game';
 import { askForReminders } from './notify';
+import { GOOGLE_REDIRECT, disconnectGmail, gmailConnected, startGmailLogin } from './gmail';
 import { getSecret, setSecret } from './secrets';
+import { StudyPlan } from './Study';
 import { WHOOP_REDIRECT, disconnectWhoop, startWhoopLogin, whoopConnected } from './whoop';
 import { Act } from './store';
 import { SystemBox } from './System';
@@ -110,10 +114,14 @@ export function Manage({ s, act, syncWhoop }: { s: State; act: Act; syncWhoop: (
       ))}
       <Btn label="+ New area" kind="ghost" onPress={() => setArea({ color: AREA_COLORS[s.areas.length % AREA_COLORS.length] })} style={{ marginTop: 8 }} />
 
+      <Text style={[st.h1, head]}>Study plan</Text>
+      <StudyPlan s={s} act={act} />
+
       <Text style={[st.h1, head]}>Privileges</Text>
       <Text style={st.dim}>
-        What you lose when you miss a day. One missed day locks the top one for the next day. Each further miss in a row locks one more. One cleared
-        day unlocks all. Using a locked one costs {BREAK_XP} XP.
+        What you lose when you miss a day. A day is missed when fewer than {Math.round(PASS * 100)}% of its required quests are done, so one slip does not
+        cost you. One missed day locks the top one for the next day. Each further miss in a row locks one more. One kept day unlocks all. Using a
+        locked one costs {BREAK_XP} XP.
       </Text>
       <Group style={{ marginTop: 4 }}>
         {s.privileges.map((p, i) => (
@@ -230,6 +238,9 @@ function Connections({ syncWhoop }: { syncWhoop: () => Promise<string> }) {
   const [claude, setClaude] = useState('');
   const [whoopKeys, setWhoopKeys] = useState(false);
   const [whoopOn, setWhoopOn] = useState(false);
+  const [gmailId, setGmailId] = useState(false);
+  const [gmail, setGmail] = useState({ main: false, money: false });
+  const [googleId, setGoogleId] = useState('');
   const [id, setId] = useState('');
   const [secret, setSecretText] = useState('');
   const [note, setNote] = useState('');
@@ -238,6 +249,8 @@ function Connections({ syncWhoop }: { syncWhoop: () => Promise<string> }) {
     setClaudeSaved(!!(await getSecret('claude_key')));
     setWhoopKeys(!!(await getSecret('whoop_id')) && !!(await getSecret('whoop_secret')));
     setWhoopOn(await whoopConnected());
+    setGmailId(!!(await getSecret('google_id')));
+    setGmail({ main: await gmailConnected('main'), money: await gmailConnected('money') });
   };
   useEffect(() => {
     refresh();
@@ -314,6 +327,55 @@ function Connections({ syncWhoop }: { syncWhoop: () => Promise<string> }) {
               </View>
             </>
           )}
+        </View>
+
+        <View style={{ padding: 14, gap: 10 }}>
+          <Text style={[st.body, { fontWeight: '700' }]}>
+            Gmail {gmail.main && gmail.money ? '· both inboxes connected' : gmail.main ? '· main inbox connected' : gmail.money ? '· money inbox connected' : ''}
+          </Text>
+          {gmailId ? (
+            <Text style={st.dim}>
+              Read-only. Connect one inbox or both, and pick the matching account on Google's page. The Money tab reads the money inbox for bills and the task
+              list reads the main inbox for to-dos. With one connected, both read that one. The text of those emails goes to Claude with your key. Nothing is
+              added until you tap Add. Google signs a test app out after 7 days: connect again when it stops.
+            </Text>
+          ) : (
+            <>
+              <Text style={st.dim}>
+                One-time setup at console.cloud.google.com: make a project, turn on the Gmail API, set the consent screen to Testing with each of your Gmail
+                addresses as a test user, then create an OAuth client of type iOS with bundle ID{' '}
+                <Text style={{ color: C.text, fontWeight: '700' }}>{GOOGLE_REDIRECT.split(':')[0]}</Text>. Paste its Client ID here. One ID covers both
+                inboxes. There is no secret to paste.
+              </Text>
+              <Field value={googleId} onChangeText={setGoogleId} placeholder="Client ID (ends in .apps.googleusercontent.com)" autoCapitalize="none" autoCorrect={false} accessibilityLabel="Google client ID" />
+            </>
+          )}
+          {(['main', 'money'] as const).map((box) => (
+            <View key={box} style={[st.row, { gap: 8 }]}>
+              <Text style={[st.body, { flex: 1 }]}>
+                {box === 'main' ? 'Main inbox: to-dos' : 'Money inbox: bills'}
+                {gmail[box] ? ' · connected' : ''}
+              </Text>
+              {gmail[box] ? (
+                <Btn label={`Disconnect ${box}`} kind="ghost" onPress={() => run(() => disconnectGmail(box))} />
+              ) : (
+                <Btn
+                  label={`Connect ${box}`}
+                  disabled={!gmailId && !googleId.trim()}
+                  onPress={() =>
+                    run(async () => {
+                      if (!gmailId) {
+                        await setSecret('google_id', googleId);
+                        setGoogleId('');
+                      }
+                      await startGmailLogin(box);
+                    })
+                  }
+                />
+              )}
+            </View>
+          ))}
+          {gmailId && !gmail.main && !gmail.money && <Btn label="Forget ID" kind="ghost" onPress={() => run(() => setSecret('google_id', ''))} />}
         </View>
       </Group>
       {!!note && <Text style={[st.body, { fontSize: 14, paddingHorizontal: 4 }]}>{note}</Text>}
@@ -424,7 +486,7 @@ function QuestSheet({ s, act, draft, onClose }: { s: State; act: Act; draft: Que
         <View style={[st.row, { justifyContent: 'space-between' }]}>
           <View style={{ flex: 1 }}>
             <Text style={st.body}>Adapt to me</Text>
-            <Text style={st.dim}>A week of hits raises the amount 10%. Two misses in a row lower it.</Text>
+            <Text style={st.dim}>{HITS_TO_GROW} hits raise the amount a step. Beat it by 20% and it rises the next day. Two misses in a row lower it.</Text>
           </View>
           <Switch value={adaptive} onValueChange={setAdaptive} accessibilityLabel="Adapt to me" trackColor={{ true: C.accent, false: C.line }} />
         </View>
